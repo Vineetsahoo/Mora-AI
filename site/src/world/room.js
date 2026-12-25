@@ -147,6 +147,8 @@ export async function createRoom(canvas, state, data, ext) {
       powerPreference: 'high-performance',
     }),
     pixelRatio = Math.min(devicePixelRatio, small ? 1.5 : 1.75);
+  // Reading shader logs forces the browser to finish each program on the spot; only worth it while developing.
+  renderer.debug.checkShaderErrors = import.meta.env.DEV;
   (renderer.setPixelRatio(pixelRatio), (renderer.toneMapping = ACESFilmicToneMapping));
   let scene = new Scene();
   ((scene.background = new Color(722693)),
@@ -167,11 +169,14 @@ export async function createRoom(canvas, state, data, ext) {
       );
     },
     textures = {};
-  await Promise.all(Object.entries(data.tex).map(async ([N, Q]) => (textures[N] = await loadTexture(Q))));
-  let [nightMap, dawnMap] = await Promise.all([loadTexture(data.night), loadTexture(data.dawn)]);
+  let [nightMap, dawnMap, gltf] = await Promise.all([
+    loadTexture(data.night),
+    loadTexture(data.dawn),
+    new GLTFLoader().loadAsync(data.glb),
+    ...Object.entries(data.tex).map(async ([N, Q]) => (textures[N] = await loadTexture(Q))),
+  ]);
   for (let N of [nightMap, dawnMap]) ((N.channel = 1), (N.wrapS = N.wrapT = ClampToEdgeWrapping), (N.anisotropy = 1));
-  let gltf = await new GLTFLoader().loadAsync(data.glb),
-    nodes = {};
+  let nodes = {};
   (gltf.scene.traverse((N) => {
     N.name && (nodes[N.name] = N);
   }),
@@ -1044,6 +1049,8 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
       const start = performance.now();
       for (let i = 0; i < 3; i++) draw((t += 0.016));
       cost = (performance.now() - start) / 3;
+      // Far off the pace: skip a level rather than spend the visitor's time measuring it.
+      if (cost > budget * 1.7 && level < 2) level++;
     } while (cost > budget && level < 3 && stepDown());
     lastTime = 0;
     return { cost, level, pixelRatio };
@@ -1279,14 +1286,77 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
       }
     }
   }
+  /**
+   * Compile everything a scene needs at once, off the main thread, instead of one stall per material at first draw.
+   * The target matters: three builds a different program for the screen than for the composer's buffers.
+   */
+  async function compile(what, eye, target = composer.renderTarget1) {
+    renderer.setRenderTarget(target);
+    renderer.compile(what, eye);
+    renderer.setRenderTarget(null);
+    // Every program, not one per material: a material drawn both plain and instanced has two.
+    const started = performance.now();
+    while (!renderer.info.programs.every((p) => p.isReady()) && performance.now() - started < 15000)
+      await new Promise((next) => setTimeout(next, 8));
+  }
+  /** Stand-ins that carry the full-screen passes' materials through the compiler. */
+  function passes(...materials) {
+    const stage = new Scene();
+    const quad = new PlaneGeometry(2, 2);
+    for (const material of materials) stage.add(new Mesh(quad, material));
+    return stage;
+  }
+  /** Get another scene ready while the page is idle: its programs first, then its textures one at a time. */
+  async function warm(view) {
+    await compile(view.scene, view.camera);
+    const maps = new Set();
+    view.scene.traverse(({ material }) => {
+      for (const m of [].concat(material ?? []))
+        for (const value of [...Object.values(m), ...Object.values(m.uniforms ?? {}).map((u) => u.value)])
+          if (value?.isTexture && !value.isRenderTargetTexture && value.image) maps.add(value);
+    });
+    for (const map of maps) {
+      await new Promise(requestAnimationFrame);
+      renderer.initTexture(map);
+    }
+  }
+
+  const before = new Set();
+  scene.traverse((o) => before.add(o));
+  ext.build({ scene, renderer, tex: textures, normal: normalMaps, rough: roughMaps, board });
+  // The reflections are baked without the machine, but with its lamps present and dark and a black stand-in
+  // environment: that way the bake and the real picture share one set of programs instead of compiling two.
+  const added = [];
+  const lamps = [];
+  scene.traverse((o) => {
+    if (before.has(o)) return;
+    if (o.isLight) lamps.push([o, o.intensity]);
+    else added.push(o);
+  });
+  const blank = pmrem.fromScene(new Scene(), 0, 0.03, 20, { size: 128 });
+  scene.environment = glossMaterial.envMap = blank.texture;
+  await Promise.all([
+    compile(scene, camera),
+    compile(
+      passes(bloom.materialHighPassFilter, ...bloom.separableBlurMaterials, bloom.compositeMaterial, bloom.blendMaterial),
+      camera,
+    ),
+    compile(passes(grade.material), camera, null),
+  ]);
+  added.forEach((o) => o.layers.disable(0));
+  lamps.forEach(([o]) => (o.intensity = 0));
+  scene.environmentIntensity = 0;
   ((hemi.intensity = 0.9), (sun.intensity = 0));
   let envNight = bakeEnvironment(0);
   ((sun.intensity = 2.4), (hemi.intensity = 1.5));
   let envDawn = bakeEnvironment(1);
+  added.forEach((o) => o.layers.enable(0));
+  lamps.forEach(([o, intensity]) => (o.intensity = intensity));
   return (
     (uDawn.value = 0),
     (sun.intensity = 0),
-    (scene.environment = envNight),
+    (scene.environment = glossMaterial.envMap = envNight),
+    blank.dispose(),
     tween(pose, {
       chair: 0,
       duration: 2.4,
@@ -1296,16 +1366,9 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
         chairSpring.v += 0.5;
       },
     }),
-    ext.build({
-      scene: scene,
-      renderer: renderer,
-      tex: textures,
-      normal: normalMaps,
-      rough: roughMaps,
-      board,
-    }),
     {
       render: render,
+      warm,
       debug: { scene, camera, renderer, composer, nodes, bakedMats, dynMats },
       calibrate,
       quality: () => ({ level, pixelRatio, ...LADDER[level] }),

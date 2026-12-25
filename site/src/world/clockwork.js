@@ -516,6 +516,8 @@ export function createClockwork(state) {
   const step2 = (hex) => shade.set(hex);
 
   return {
+    scene,
+    camera,
     frame,
     pull(f) {
       run.lift = f;

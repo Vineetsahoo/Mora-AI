@@ -434,7 +434,7 @@ async function start() {
     window.__mora = { world, state, goTo, progress, boxes, shot };
   }
 
-  await rollTo(BROKE_AT, 0.9);
+  await rollTo(BROKE_AT, 0.35);
   const reveal = () => {
     document.body.classList.add('ready');
     lenis?.start();
@@ -443,7 +443,8 @@ async function start() {
   };
   if (still) {
     boot.remove();
-    return reveal();
+    reveal();
+    return world?.warm();
   }
   // The loader's clock is the page's clock: it shrinks into the bar and stays stuck there.
   const from = boot.querySelector('.clock').getBoundingClientRect();
@@ -454,11 +455,11 @@ async function start() {
       x: to.left + to.width / 2 - (from.left + from.width / 2),
       y: to.top + to.height / 2 - (from.top + from.height / 2),
       scale: to.height / from.height,
-      duration: 1.1,
+      duration: 0.9,
       ease: 'power4.inOut',
-      delay: 0.25,
     })
-    .to(boot.querySelector(':scope > i'), { opacity: 0, duration: 0.9, ease: 'power2.inOut' }, 0.55)
-    .add(reveal, 0.95);
+    .to(boot.querySelector(':scope > i'), { opacity: 0, duration: 0.65, ease: 'power2.inOut' }, 0.3)
+    .add(reveal, 0.65)
+    .add(() => world?.warm());
 }
 start();
