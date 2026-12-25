@@ -368,6 +368,10 @@ export async function createWorld(canvas, state, data) {
     render: room.render,
     debug: { ...room.debug, spot, machine, cam },
     calibrate: room.calibrate,
+    /** The scenes behind the doorways, in the order you meet them, so that walking in never stalls. */
+    async warm() {
+      for (const view of [log, minds, clockwork, city]) await room.warm(view);
+    },
     quality: room.quality,
     resize: room.resize,
     pick: room.pick,

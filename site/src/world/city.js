@@ -510,5 +510,5 @@ export function createCity(state) {
     return { scene, camera, bloom: lerp(0.55, 0.4, d), focus: 0 };
   }
 
-  return { frame, write };
+  return { scene, camera, frame, write };
 }

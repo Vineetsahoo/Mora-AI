@@ -556,6 +556,8 @@ export function createMinds(state) {
   }
 
   return {
+    scene,
+    camera,
     frame,
     color: () => COLORS[Math.max(0, state.off.indexOf(false))],
     write(incident) {

@@ -224,5 +224,5 @@ export function createLogTunnel(maxAniso = 8) {
     return Math.round(lineCount * fly * fly * (3 - 2 * fly));
   };
 
-  return { frame, setLine, linesPassed, lineCount };
+  return { scene, camera, frame, setLine, linesPassed, lineCount };
 }
