@@ -145,8 +145,26 @@ jobs:
         with:
           node-version: 20
 
+      - name: Check SonarQube settings
+        id: sonar
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+        run: |
+          case "$SONAR_HOST_URL" in
+            ""|*://localhost*|*://127.0.0.1*) reachable=false ;;
+            *) reachable=true ;;
+          esac
+          if [ -n "$SONAR_TOKEN" ] && [ "$reachable" = true ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=SonarQube scan skipped::Set the SONAR_TOKEN and SONAR_HOST_URL secrets to a server that GitHub can reach."
+          fi
+
       - name: SonarQube Scan
-        uses: SonarSource/sonarqube-scan-action@v4
+        if: steps.sonar.outputs.enabled == 'true'
+        uses: SonarSource/sonarqube-scan-action@v8
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
@@ -176,6 +194,11 @@ jobs:
 
       - name: Install backend dependencies
         run: npm ci
+
+      - name: Build frontend for the backend to serve
+        run: |
+          npm --prefix frontend ci
+          npm --prefix frontend run build
 
       - name: Start backend and check health
         id: backend_health
@@ -252,6 +275,9 @@ jobs:
       - frontend-build
       - api-smoke
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+    permissions:
+      contents: read
+      issues: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -344,7 +370,6 @@ jobs:
       - backend-check
       - frontend-build
       - api-smoke
-      - pipeline-incident-tracking
     steps:
       - name: Checkout
         uses: actions/checkout@v4
