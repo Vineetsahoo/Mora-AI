@@ -19,7 +19,25 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: sonarsource/sonarqube-scan-action@v4
+      - name: Check SonarQube settings
+        id: sonar
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+        run: |
+          case "$SONAR_HOST_URL" in
+            ""|*://localhost*|*://127.0.0.1*) reachable=false ;;
+            *) reachable=true ;;
+          esac
+          if [ -n "$SONAR_TOKEN" ] && [ "$reachable" = true ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=SonarQube scan skipped::Set the SONAR_TOKEN and SONAR_HOST_URL secrets to a server that GitHub can reach."
+          fi
+
+      - uses: sonarsource/sonarqube-scan-action@v8
+        if: steps.sonar.outputs.enabled == 'true'
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
