@@ -44,6 +44,7 @@ npm --prefix frontend run dev -- --host 0.0.0.0
 ```
 
 ## Project Structure
+- `site/`: 3D story site (Three.js, static, runs on its own; see `site/README.md`)
 - `server.js`: Express backend and RCA + SaaS APIs
 - `frontend/src/App.tsx`: Routed frontend with dashboard + content pages
 - `frontend/src/components/ui/animated-web3-landing-page.tsx`: Main hero and trigger controls

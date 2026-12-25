@@ -1,0 +1,464 @@
+import gsap from 'gsap';
+import Lenis from 'lenis';
+import { createClock } from './clock.js';
+import { diagnose, SAMPLES, STAGES } from './incidents.js';
+import { audio } from './world/audio.js';
+import { createWorld } from './world/world.js';
+
+const $ = (id) => document.getElementById(id);
+const all = (selector) => [...document.querySelectorAll(selector)];
+const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
+const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const escapeHtml = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+const BROKE_AT = 192; // 03:12
+const NIGHT_LENGTH = 173; // to 06:05
+const READERS = ['Bedrock Nova', 'Ollama', 'the local rules'];
+const STAGE_NOTES = [
+  'The commit arrives.',
+  'Pressed into something that runs.',
+  'Measured against what you promised.',
+  'Boxed, so it runs the same everywhere.',
+  'Out to production.',
+];
+
+const state = { still, paused: false, off: [false, false, false], px: 0, py: 0, hasPointer: false, onStopped: null };
+let world = null;
+let incident = null;
+let phase = 'green'; // green, running, stopped, approved
+
+// ---------- the story, in words ----------
+function paint() {
+  document.body.dataset.phase = phase;
+  const stopped = phase === 'stopped';
+  const known = !!incident && phase !== 'approved';
+  all('[data-log]').forEach((b) =>
+    b.setAttribute('aria-pressed', String(!!incident && b.dataset.log === incident.log)),
+  );
+  $('now').innerHTML =
+    phase === 'green'
+      ? 'Every stage is passing. Break one, then scroll.'
+      : phase === 'running'
+        ? 'A new commit is on its way…'
+        : stopped
+          ? `<b>${escapeHtml(incident.stage)} stopped.</b> Scroll to go in after it.`
+          : '<b>Fix approved.</b> The commit is moving again.';
+
+  $('readTitle').textContent = known
+    ? `It stopped at ${incident.stage}.`
+    : phase === 'approved'
+      ? 'Running again.'
+      : 'Nothing has broken yet.';
+  $('readEmpty').hidden = known;
+  $('readBody').hidden = !known;
+  $('steps').hidden = !known;
+  $('stepsEmpty').hidden = known;
+  if (incident) {
+    const at = incident.log.indexOf(incident.hit);
+    const marked = `${escapeHtml(incident.log.slice(0, at))}<mark>${escapeHtml(incident.hit)}</mark>${escapeHtml(incident.log.slice(at + incident.hit.length))}`;
+    $('logline').innerHTML = marked;
+    $('cat').textContent = incident.key;
+    $('sev').textContent = incident.severity;
+    $('stg').textContent = incident.stage;
+    $('steps').innerHTML = incident.fix.map((step) => `<li>${escapeHtml(step)}</li>`).join('');
+    $('verdict').innerHTML =
+      `“${escapeHtml(incident.hit)}” is the match. <b>${incident.key[0].toUpperCase()}${incident.key.slice(1)}, ${incident.severity}.</b>`;
+    world?.pin(incident);
+  }
+  const reader = state.off.indexOf(false);
+  $('route').textContent = `${stopped ? 'This log' : 'The next log'} goes to ${READERS[reader]}.`;
+
+  hold.disabled = !stopped;
+  $('skip').hidden = !stopped;
+  $('holdLabel').textContent =
+    phase === 'approved' ? 'Fix approved' : stopped ? 'Hold to approve' : 'Nothing to approve yet';
+  $('gate').textContent = stopped
+    ? 'The fix has not run.'
+    : phase === 'approved'
+      ? 'Simulated: the fix ran and the incident is resolved.'
+      : 'Break a stage first.';
+
+  const done = phase === 'approved';
+  $('dawnTitle').textContent = done ? 'Good morning.' : 'Still 03:12.';
+  $('dawnText').textContent = done
+    ? 'You said yes once. The deploy went green, the clock let go, and nobody else had to wake up.'
+    : 'You walked past the lever. The fix is written, but nobody approved it, so nothing ran and the night has not moved.';
+  $('dawnOne').textContent = done ? 'The fix takes off.' : 'Even the rain stopped.';
+  $('dawnTwo').textContent = done ? 'Every light goes green.' : 'The fix is right here, waiting.';
+  $('dawnBack').hidden = done;
+  $('endTitle').textContent = done ? 'Go back to sleep.' : 'Someone is still awake.';
+}
+
+function breakWith(log) {
+  const found = diagnose(log);
+  if (!found) return false;
+  incident = found;
+  phase = 'running';
+  pull.f = 0;
+  hold.style.setProperty('--f', 0);
+  if (world) world.breakAt(found);
+  else phase = 'stopped';
+  paint();
+  return true;
+}
+state.onStopped = () => {
+  if (phase !== 'running') return;
+  phase = 'stopped';
+  paint();
+};
+
+// ---------- controls ----------
+all('.kinds').forEach((box) => {
+  box.innerHTML = SAMPLES.map(
+    ([name, log]) => `<button data-log="${escapeHtml(log)}" aria-pressed="false">${name}</button>`,
+  ).join('');
+});
+all('[data-log]').forEach((b) => (b.onclick = () => breakWith(b.dataset.log)));
+
+all('[data-core]').forEach((b) => {
+  b.onclick = () => {
+    const i = +b.dataset.core;
+    state.off[i] = !state.off[i];
+    b.setAttribute('aria-pressed', String(state.off[i]));
+    b.querySelector('em').textContent = state.off[i] ? 'unplugged, plug back' : 'online, unplug';
+    audio.play('tap');
+    world?.reread();
+    paint();
+  };
+  // Pointing at a reader makes it lean out of the line-up.
+  const point = (i) => () => (state.pointed = i);
+  b.addEventListener('pointerenter', point(+b.dataset.core));
+  b.addEventListener('focus', point(+b.dataset.core));
+  b.addEventListener('pointerleave', point(-1));
+  b.addEventListener('blur', point(-1));
+});
+
+const hold = $('hold');
+const pull = { f: 0 };
+let pulling = null;
+const showPull = () => {
+  hold.style.setProperty('--f', pull.f);
+  world?.pull(pull.f);
+};
+function startPull() {
+  if (phase !== 'stopped' || pulling) return;
+  pulling = gsap.to(pull, {
+    f: 1,
+    duration: (still ? 0.4 : 1.1) * (1 - pull.f),
+    ease: 'power1.in',
+    onUpdate: showPull,
+    onComplete() {
+      pulling = null;
+      if (world && !world.approve()) return;
+      phase = 'approved';
+      paint();
+      // The lever is the payoff's trigger: the flight plays by itself unless the reader is already moving.
+      // Any scroll, touch or key takes the controls back.
+      const glide = (t) => 0.5 - Math.cos(Math.PI * t) / 2;
+      const from = scrollY;
+      if (!still) gsap.delayedCall(3.2, () => Math.abs(scrollY - from) < 40 && goTo('dawn', LANDINGS.dawn, 13, glide));
+    },
+  });
+}
+function letGo() {
+  if (!pulling) return;
+  pulling.kill();
+  pulling = null;
+  gsap.to(pull, { f: 0, duration: 0.3, onUpdate: () => hold.style.setProperty('--f', pull.f) });
+  world?.release();
+}
+hold.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  hold.setPointerCapture(e.pointerId);
+  startPull();
+});
+['pointerup', 'pointercancel', 'lostpointercapture', 'blur', 'keyup'].forEach((type) =>
+  hold.addEventListener(type, letGo),
+);
+hold.addEventListener('keydown', (e) => {
+  if (e.key !== ' ' && e.key !== 'Enter') return;
+  e.preventDefault();
+  if (!e.repeat) startPull();
+});
+hold.addEventListener('contextmenu', (e) => e.preventDefault());
+$('skip').onclick = () => {
+  $('gate').textContent = 'Refused (400): Approval required before execution.';
+  audio.play('clunk');
+};
+
+all('[data-layer]').forEach((b) => {
+  b.onclick = () => {
+    const on = b.getAttribute('aria-pressed') !== 'true';
+    const { layer } = b.dataset;
+    b.setAttribute('aria-pressed', String(on));
+    audio.play('tap');
+    if (on && (layer === 'wire' || layer === 'clay')) {
+      const other = document.querySelector(`[data-layer=${layer === 'wire' ? 'clay' : 'wire'}]`);
+      other.setAttribute('aria-pressed', 'false');
+      world?.layer(other.dataset.layer, false);
+    }
+    world?.layer(layer, on);
+  };
+});
+
+$('samples').innerHTML = SAMPLES.map(([name]) => `<button type="button">${name}</button>`).join('');
+all('#samples button').forEach((b, i) => (b.onclick = () => ($('input').value = SAMPLES[i][1])));
+$('run').onclick = () => {
+  const log = $('input').value.trim();
+  if (!log) return void ($('result').textContent = 'Paste a failure log first.');
+  if (!breakWith(log)) {
+    $('result').textContent =
+      'None of the five local rules match this log. A model higher in the chain would be the one to read it.';
+    return;
+  }
+  $('result').innerHTML =
+    `<b>${escapeHtml(incident.stage)}</b>: ${incident.key} failure, ${incident.severity}. Matched “${escapeHtml(incident.hit)}”. <a href="#log">Fly through this log</a>`;
+};
+$('sound').onclick = ({ currentTarget: b }) => {
+  const on = audio.toggle();
+  b.textContent = on ? 'Sound on' : 'Sound off';
+  b.setAttribute('aria-pressed', String(on));
+};
+$('pause').onclick = ({ currentTarget: b }) => {
+  state.paused = !state.paused;
+  b.textContent = state.paused ? 'Play' : 'Pause';
+  b.setAttribute('aria-pressed', String(state.paused));
+};
+$('pause').hidden = still;
+$('again').onclick = () => {
+  goTo('top', 0, 2.4);
+  breakWith(SAMPLES[(SAMPLES.findIndex(([, log]) => log === incident?.log) + 1) % SAMPLES.length][1]);
+};
+
+// ---------- scroll ----------
+const lenis = still ? null : new Lenis({ lerp: 0.11, wheelMultiplier: 0.95 });
+const sections = all('main > section');
+const boxes = {};
+const progress = {};
+const cues = all('[data-cue]').map((el) => {
+  const [from, to] = el.dataset.cue.split(' ').map(Number);
+  return { el, from, to, id: el.closest('section').id, keep: 'keep' in el.dataset, shown: null };
+});
+const stageName = $('stageName');
+$('track').innerHTML = STAGES.map((name) => `<li>${name}</li>`).join('');
+const trackItems = all('#track li');
+
+function measure() {
+  const vh = innerHeight;
+  for (const s of sections) {
+    const start = s.id === 'top' ? 0 : s.offsetTop - vh * 0.5;
+    const end = s.id === 'end' ? document.documentElement.scrollHeight - vh : s.offsetTop + s.offsetHeight - vh * 0.5;
+    boxes[s.id] = { start, size: Math.max(1, end - start) };
+  }
+  world?.layout(boxes);
+}
+function goTo(id, part = 0.5, duration = 1.6, easing) {
+  const y = id === 'top' ? 0 : boxes[id].start + boxes[id].size * part;
+  if (lenis) lenis.scrollTo(y, { duration, force: true, ...(easing && { easing }) });
+  else scrollTo(0, y);
+}
+// Links land in the middle of a scene, where its text is on screen, not on its first pixel.
+const LANDINGS = { log: 0.16, ride: 0.1, board: 0.84, analyzers: 0.86, approve: 0.55, dawn: 0.8 };
+// Scenes that open as pure film: the text side darkens only once the text arrives.
+const SHADE_FROM = { board: 0.73, analyzers: 0.77, approve: 0.35, dawn: 0.66 };
+const SHADE_TO = { board: 2, analyzers: 0.96, approve: 0.82, dawn: 0.93 };
+document.addEventListener('click', (e) => {
+  const link = e.target.closest('a[href^="#"]');
+  if (!link) return;
+  const id = link.getAttribute('href').slice(1);
+  if (!boxes[id]) return;
+  e.preventDefault();
+  goTo(id, LANDINGS[id] ?? 0.5, 1.8);
+  const target = $(id);
+  target.tabIndex = -1;
+  target.focus({ preventScroll: true });
+});
+// Tabbing into a pinned scene should bring that scene on screen.
+document.addEventListener('focusin', ({ target }) => {
+  const section = target.closest?.('section.film');
+  if (!section || section === target || !target.matches(':focus-visible')) return;
+  const cue = target.closest('.cue');
+  const unseen = cue && +cue.style.opacity < 0.5;
+  if (unseen || progress[section.id] <= 0.05 || progress[section.id] >= 0.95) goTo(section.id, LANDINGS[section.id] ?? 0.5, 0.6);
+});
+
+let shownStage = -1;
+function onFrame() {
+  const y = scrollY;
+  for (const s of sections) progress[s.id] = clamp((y - boxes[s.id].start) / boxes[s.id].size, 0, 1);
+
+  // Nothing broken yet? Walking into the log at 03:12 breaks the default thing.
+  if (phase === 'green' && progress.top > 0.45) breakWith(SAMPLES[0][1]);
+  world?.setScroll(y, progress);
+
+  // Hero type: the lines are squeezed narrow and pulled apart as the camera leans in.
+  const lean = clamp(progress.top / 0.42, 0, 1);
+  document.documentElement.style.setProperty('--lean', still ? 0 : lean.toFixed(4));
+
+  for (const cue of cues) {
+    const p = progress[cue.id];
+    const fade = still ? 0.001 : 0.05;
+    const o = clamp((p - cue.from) / fade, 0, 1) * clamp((cue.to - p) / fade, 0, 1);
+    if (o === cue.shown) continue;
+    cue.shown = o;
+    cue.el.style.opacity = o;
+    // Controls stay reachable by keyboard while out of sight; focusing one brings its scene up.
+    cue.el.style.visibility = o || cue.keep ? 'visible' : 'hidden';
+    cue.el.style.pointerEvents = o ? '' : 'none';
+  }
+  const scrim = all('.side').some((s) => progress[s.id] > (SHADE_FROM[s.id] ?? 0.12) && progress[s.id] < (s.id === 'read' ? 0.72 : 0.88));
+  for (const id in SHADE_FROM) $(id).style.setProperty('--shade', clamp((progress[id] - SHADE_FROM[id]) / 0.06, 0, 1) * clamp((SHADE_TO[id] - progress[id]) / 0.06, 0, 1));
+  document.body.dataset.scrim = scrim ? 'on' : 'off';
+  document.body.dataset.film = progress.log > 0 && progress.ride < 1 ? 'on' : 'off';
+
+  if (!world) return;
+  if (progress.log > 0 && progress.log < 1)
+    $('lines').textContent = world.linesPassed(progress.log).toLocaleString('en');
+  if (progress.ride > 0 && progress.ride < 1) paintRide();
+  if (progress.parts > 0 && progress.parts < 1) paintLabels();
+  hud(BROKE_AT + state.dawn * NIGHT_LENGTH);
+}
+const labels = all('#labels li');
+function paintLabels() {
+  const p = progress.parts;
+  const pinned = innerWidth >= 760;
+  labels.forEach((li, i) => {
+    li.style.opacity = clamp((p - 0.5 - i * 0.03) / 0.06, 0, 1) * clamp((0.88 - p) / 0.05, 0, 1);
+    const at = pinned && world.labelAt(li.dataset.part);
+    if (at) li.style.transform = `translate(${Math.min(at.x, innerWidth - 264).toFixed(1)}px, ${Math.min(at.y, innerHeight - 176).toFixed(1)}px)`;
+  });
+}
+function paintRide() {
+  const at = world.stageAt();
+  const near = Math.round(at);
+  const offset = Math.abs(at - near); // 0 at a station, .5 halfway between two
+  const failedHere = phase !== 'approved' && incident && progress.ride >= 0.74;
+  const i = failedHere ? incident.k : near;
+  stageName.style.setProperty('--wide', still ? 1 : (1 - Math.min(1, offset * 2)).toFixed(3));
+  const key = i + (failedHere ? 10 : 0);
+  if (key === shownStage) return;
+  shownStage = key;
+  stageName.textContent = STAGES[i];
+  stageName.classList.toggle('failed', !!failedHere);
+  $('stageNote').textContent = failedHere ? 'The gate is shut. Everything after this is skipped.' : STAGE_NOTES[i];
+  trackItems.forEach((li, n) => {
+    li.className = failedHere && n === i ? 'failed' : failedHere && n > i ? 'skipped' : n <= i ? 'passed' : '';
+  });
+}
+
+// ---------- pointer: look around, and poke things in the room ----------
+addEventListener(
+  'pointermove',
+  (e) => {
+    if (e.pointerType !== 'mouse') return;
+    state.hasPointer = true;
+    state.px = (e.clientX / innerWidth) * 2 - 1;
+    state.py = (e.clientY / innerHeight) * 2 - 1;
+    const free = world && !state.inLog && e.target.matches?.('section, .pin, main');
+    document.body.style.cursor = free && world.pick(e.clientX, e.clientY) ? 'pointer' : '';
+  },
+  { passive: true },
+);
+addEventListener('click', (e) => {
+  if (!world || state.inLog || !e.target.matches?.('section, .pin, main')) return;
+  const thing = world.pick(e.clientX, e.clientY);
+  if (thing) world.act(thing);
+});
+
+// ---------- start ----------
+const [bootClock, hud] = all('[data-clock]').map(createClock);
+const boot = $('boot');
+const loaded = { m: 0 };
+const rollTo = (m, duration) =>
+  gsap.to(loaded, {
+    m,
+    duration: still ? 0 : duration,
+    ease: 'power2.out',
+    overwrite: true,
+    onUpdate: () => bootClock(loaded.m),
+  });
+bootClock(0);
+hud(BROKE_AT);
+paint();
+history.scrollRestoration = 'manual';
+lenis?.stop();
+
+async function start() {
+  try {
+    rollTo(120, 2.2);
+    await Promise.all(
+      ['800 40px "Archivo Variable"', '400 40px "Permanent Marker"', '400 23px "JetBrains Mono"'].map((f) =>
+        document.fonts.load(f),
+      ),
+    );
+    const names = ['floor', 'timber', 'plaster', 'fabric', 'cork', 'steel', 'rug', 'leaf'];
+    const url = (name) => `${import.meta.env.BASE_URL}scene/${name}`;
+    world = await createWorld($('scene'), state, {
+      tex: Object.fromEntries(names.map((n) => [n, url(`${n}.webp`)])),
+      night: url('night.webp'),
+      dawn: url('dawn.webp'),
+      glb: url('room.glb'),
+    });
+  } catch (error) {
+    console.error(error);
+    document.body.classList.add('flat');
+  }
+  measure();
+  onFrame();
+  world?.calibrate();
+  addEventListener('resize', () => {
+    world?.resize();
+    measure();
+  });
+  new ResizeObserver(measure).observe(document.querySelector('main'));
+
+  const tick = (ms) => {
+    requestAnimationFrame(tick);
+    lenis?.raf(ms);
+    onFrame();
+    // The table is opaque; do not draw a room nobody can see.
+    const cover = $('under').getBoundingClientRect();
+    if (world && !document.hidden && !(cover.top <= 0 && cover.bottom >= innerHeight)) world.render(ms / 1000);
+  };
+  requestAnimationFrame(tick);
+  if (import.meta.env.DEV) {
+    // Review helper: jump to a moment and settle it without waiting for real frames.
+    let t = 1000;
+    const shot = (id, part, frames = 70) => {
+      const y = id === 'top' ? boxes.top.size * part : boxes[id].start + boxes[id].size * part;
+      lenis ? lenis.scrollTo(y, { immediate: true, force: true }) : scrollTo(0, y);
+      gsap.ticker.lagSmoothing(0);
+      for (let i = 0; i < frames; i++) onFrame(), world.render((t += 0.045));
+      return JSON.stringify(world.info());
+    };
+    window.__mora = { world, state, goTo, progress, boxes, shot };
+  }
+
+  await rollTo(BROKE_AT, 0.9);
+  const reveal = () => {
+    document.body.classList.add('ready');
+    lenis?.start();
+    const id = location.hash.slice(1);
+    if (boxes[id]) goTo(id, LANDINGS[id] ?? 0.5, 0.01);
+  };
+  if (still) {
+    boot.remove();
+    return reveal();
+  }
+  // The loader's clock is the page's clock: it shrinks into the bar and stays stuck there.
+  const from = boot.querySelector('.clock').getBoundingClientRect();
+  const to = $('hud').getBoundingClientRect();
+  gsap
+    .timeline({ onComplete: () => boot.remove() })
+    .to(boot.querySelector('.clock'), {
+      x: to.left + to.width / 2 - (from.left + from.width / 2),
+      y: to.top + to.height / 2 - (from.top + from.height / 2),
+      scale: to.height / from.height,
+      duration: 1.1,
+      ease: 'power4.inOut',
+      delay: 0.25,
+    })
+    .to(boot.querySelector(':scope > i'), { opacity: 0, duration: 0.9, ease: 'power2.inOut' }, 0.55)
+    .add(reveal, 0.95);
+}
+start();

@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b0705">
+<title>Mora AI: the night the deploy broke</title>
+<meta name="description" content="Mora AI reads a failed CI/CD log, names the stage and the likely cause, and waits for your approval before a fix runs.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2317100c'/%3E%3Ccircle cx='16' cy='16' r='8' fill='%23ff5a3c'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/src/style.css">
+</head>
+<body data-phase="green">
+<a class="skip" href="#yours">Skip to trying it with your own log</a>
+<canvas id="scene" role="img" aria-label="A developer's room at night. On a workbench stands a marble machine with five stations, one for each pipeline stage. A marble is a commit; it stops at the stage that fails."></canvas>
+<div class="scrim" aria-hidden="true"></div>
+
+<div id="boot" role="status" aria-label="Loading the room"><div class="clock" data-clock></div><i aria-hidden="true"></i></div>
+
+<nav aria-label="Main">
+  <a class="brand" href="#top">Mora AI</a>
+  <div class="clock" id="hud" data-clock role="img" aria-label="The time is 03:12"></div>
+  <div class="tools"><a class="jump" href="#yours">Try your log</a><button id="sound" aria-pressed="false">Sound off</button><button id="pause" aria-pressed="false">Pause</button></div>
+</nav>
+
+<main>
+<section id="top" class="film" style="--len:270"><div class="pin">
+  <h1><span class="mask"><span>Find where</span></span> <span class="mask"><span>your build</span></span> <span class="mask"><span>broke.</span></span></h1>
+  <div class="dock">
+    <p class="lede">Mora AI reads the failed log, names the stage and the likely cause, and waits for your approval before a fix runs.</p>
+    <div class="try"><p id="now" role="status">Every stage is passing. Break one, then scroll.</p><div class="kinds" role="group" aria-label="Choose what goes wrong"></div></div>
+  </div>
+</div></section>
+
+<section id="log" class="film" style="--len:340" aria-label="Inside the log"><div class="pin">
+  <h2 class="cue huge" data-cue="0.1 0.42"><span id="lines">0</span> lines.</h2>
+  <h2 class="cue huge" data-cue="0.46 0.62">One matters.</h2>
+  <p class="cue verdict" data-cue="0.7 0.9" id="verdict"></p>
+</div></section>
+
+<section id="ride" class="film" style="--len:380" aria-label="Down the pipeline"><div class="pin">
+  <div class="cue ridden" data-cue="0.05 0.93">
+    <p id="stageNote"></p>
+    <h2 id="stageName">Code Integration</h2>
+    <ol id="track" aria-label="Pipeline stages"></ol>
+  </div>
+</div></section>
+
+<section id="read" class="film side" style="--len:170"><div class="pin"><div class="col">
+  <h2 id="readTitle">Nothing has broken yet.</h2>
+  <div id="readEmpty"><p>Pick a failure. The marble stops at the stage that broke and the rest of the run is skipped.</p><div class="kinds"></div></div>
+  <div id="readBody" hidden>
+    <p class="log" id="logline"></p>
+    <dl><dt>Category</dt><dd id="cat"></dd><dt>Severity</dt><dd id="sev"></dd><dt>Failed stage</dt><dd id="stg"></dd></dl>
+  </div>
+</div></div></section>
+
+<section id="board" class="film side" style="--len:560" aria-label="The clue wall"><div class="pin">
+  <h2 class="cue huge" data-cue="0.17 0.33">Five clues.</h2>
+  <h2 class="cue huge" data-cue="0.42 0.59">Two are noise.</h2>
+  <h2 class="cue huge" data-cue="0.62 0.73">One is the cause.</h2>
+  <div class="col cue" data-cue="0.75 1.2">
+  <h2>The clues go on the wall.</h2>
+  <p>The stage, the category and the words that matched, pinned where you can check them. Mora suggests three steps.</p>
+  <p id="stepsEmpty">Break a stage and the steps appear here.</p>
+  <ol id="steps"></ol>
+</div></div></section>
+
+<section id="analyzers" class="film side" style="--len:620" aria-label="Three readers"><div class="pin">
+  <div class="cue mind" data-cue="0.17 0.32"><h2 class="huge">Bedrock Nova</h2><p>Asked first. A large model, far away in Amazon’s cloud. Clouds go quiet.</p></div>
+  <div class="cue mind" data-cue="0.4 0.54"><h2 class="huge">Ollama</h2><p>Asked second. A model that lives on your own machine, built block by block.</p></div>
+  <div class="cue mind" data-cue="0.62 0.76"><h2 class="huge">Local rules</h2><p>Asked last. Five patterns, tried in order. No network, so nothing to lose.</p></div>
+  <div class="col cue" data-cue="0.8 0.94" data-keep>
+  <h2>Three readers, one after another.</h2>
+  <p>Mora asks Amazon Bedrock Nova first. If that fails it asks a model running locally in Ollama, and if that fails too, five pattern rules answer with no network at all. Unplug one and watch.</p>
+  <div class="cores">
+    <button data-core="0" aria-pressed="false" style="--c:#ff9a2e"><span>Bedrock Nova</span><em>online, unplug</em></button>
+    <button data-core="1" aria-pressed="false" style="--c:#35d0ff"><span>Ollama</span><em>online, unplug</em></button>
+    <button data-core="2" disabled style="--c:#9cf25a"><span>Local rules</span><em>always there</em></button>
+  </div>
+  <p id="route" role="status">The next log goes to Bedrock Nova.</p>
+</div></div></section>
+
+<section id="approve" class="film side" style="--len:480" aria-label="Approval"><div class="pin">
+  <h2 class="cue huge" data-cue="0.16 0.33">Nothing moves.</h2>
+  <div class="col cue" data-cue="0.38 0.8" data-keep>
+  <h2>Time stops here until you say so.</h2>
+  <p>Mora proposes the steps. The server refuses to run them until someone approves the incident. So does the clock at the top of this page.</p>
+  <button id="hold" disabled><span id="holdLabel">Nothing to approve yet</span></button>
+  <p id="gate" role="status">Break a stage first.</p>
+  <button class="link" id="skip" hidden>Try to run it without approving</button>
+</div></div></section>
+
+<section id="dawn" class="film" style="--len:640" aria-label="Outside the window"><div class="pin">
+  <h2 class="cue huge" data-cue="0.15 0.3" id="dawnOne"></h2>
+  <h2 class="cue huge" data-cue="0.38 0.56" id="dawnTwo"></h2>
+  <div class="cue sunrise" data-cue="0.7 0.9">
+    <h2 class="huge" id="dawnTitle">Still 03:12.</h2>
+    <p id="dawnText"></p>
+    <a class="go" id="dawnBack" href="#approve">Go back to the lever</a>
+  </div>
+</div></section>
+
+<section id="parts" class="film" style="--len:300"><div class="pin">
+  <h2 class="cue" data-cue="0.1 0.95">Every part is made of numbers.</h2>
+  <ul id="labels">
+    <li data-part="readers"><b>Readers</b>Three glass lenses on a gantry. The first one online drops down to the failure.</li>
+    <li data-part="stations"><b>Stations</b>Switch, press, gauge, crate and bell. One per pipeline stage.</li>
+    <li data-part="rails"><b>Track</b>One closed curve. The 150 sleepers under it are drawn in a single call.</li>
+    <li data-part="base"><b>Base</b>Walnut grain drawn line by line on a canvas when the page opens.</li>
+  </ul>
+  <div class="cue layers" data-cue="0.1 0.95"><div class="kinds2" role="group" aria-label="Rendering layers">
+    <button data-layer="wire" aria-pressed="false">Wireframe</button>
+    <button data-layer="clay" aria-pressed="false">Clay model</button>
+    <button data-layer="shadows" aria-pressed="true">Shadows</button>
+    <button data-layer="glow" aria-pressed="true">Glow and particles</button>
+  </div></div>
+</div></section>
+
+<section id="yours" class="film side" style="--len:150"><div class="pin"><div class="col">
+  <h2>Now break it with your own log.</h2>
+  <label for="input">Failure log</label>
+  <textarea id="input" spellcheck="false">Deployment failed: Pod terminated with OOMKilled due to memory limits.</textarea>
+  <div id="samples" role="group" aria-label="Sample logs"></div>
+  <button class="go" id="run">Run it through the machine</button>
+  <p id="result" role="status">This uses the local rules in your browser. Nothing is uploaded.</p>
+</div></div></section>
+
+<section id="under"><div class="wrap">
+  <h2>The five things it looks for</h2>
+  <div class="table"><table>
+    <thead><tr><th>Category</th><th>Severity</th><th>Stage</th><th>Words the local rules match</th></tr></thead>
+    <tbody>
+      <tr><td>Build</td><td>high</td><td>Build</td><td><code>compile, syntax, module not found, build failed</code></td></tr>
+      <tr><td>Test</td><td>medium</td><td>Test</td><td><code>assertion, test failed, integration timeout, coverage</code></td></tr>
+      <tr><td>Config</td><td>high</td><td>Deploy</td><td><code>invalid yaml, manifest, env var, configuration</code></td></tr>
+      <tr><td>Dependency</td><td>medium</td><td>Build</td><td><code>version conflict, dependency, peer dep, lockfile</code></td></tr>
+      <tr><td>Infrastructure</td><td>critical</td><td>Deploy</td><td><code>oomkilled, insufficient memory, cpu throttling, resource quota</code></td></tr>
+    </tbody>
+  </table></div>
+  <div class="built"><h2>Built like it ships.</h2><p>React, TypeScript and Express. GitHub Actions, Jenkins, Docker and Amazon EKS. Terraform and Ansible underneath, Prometheus and Grafana watching.</p></div>
+</div></section>
+
+<section id="end" class="film" style="--len:200"><div class="pin">
+  <h2 class="cue huge" data-cue="0.3 1.2" id="endTitle">Someone is still awake.</h2>
+  <footer class="cue" data-cue="0.36 1.2">
+    <div class="acts"><a class="go" href="https://github.com/Vineetsahoo/AI-Driven-CI-CD-RCA-Dashboard" target="_blank" rel="noopener">View the code on GitHub</a><button id="again">Break it again</button></div>
+    <p>Designed by Vineet Sahoo, Chennai<br>Best DevOps Project 2026</p>
+  </footer>
+</div></section>
+</main>
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>
