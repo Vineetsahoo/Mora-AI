@@ -292,7 +292,7 @@ export async function createWorld(canvas, state, data) {
       if (inside !== 'log') machine.update(time);
       if (inside === 'minds') return minds.frame(time, dt, w, h, progress.analyzers, pointer);
       if (inside === 'clockwork') return clockwork.frame(time, dt, w, h, progress.approve, pointer, state.dawn);
-      if (inside === 'city') return city.frame(time, dt, w, h, progress.dawn, pointer, state.dawn);
+      if (inside === 'city') return city.frame(time, dt, w, h, progress.dawn, pointer, state.dawn, room.quality().level);
       return log.frame(time, dt, w / h, progress.log ?? 0, pointer, still);
     },
     frame(time, dt, camera, w, h, dawn, uAlarm, uPool) {
