@@ -87,7 +87,7 @@ These are the local rules. Bedrock and Ollama read the whole log instead of matc
 ## How it works
 
 ```mermaid
-flowchart LR
+flowchart TD
   L[Failed log] --> S[Express API]
   S -->|first| B[Bedrock Nova<br>through AWS Lambda]
   B -.->|not available| O[Ollama<br>on your machine]
