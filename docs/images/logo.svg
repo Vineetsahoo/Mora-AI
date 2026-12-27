@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-label="Mora AI">
+  <rect width="96" height="96" rx="22" fill="#17100c"/>
+  <path d="M22 72V31l26 30 26-30v41" fill="none" stroke="#ecc06a" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="48" cy="38.5" r="10" fill="#ff5a3c"/>
+</svg>
