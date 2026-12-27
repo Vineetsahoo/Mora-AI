@@ -1,204 +1,263 @@
-# MoraAI - AI-Driven CI/CD SaaS Platform
+<div align="center">
+  <img src="docs/images/logo.svg" alt="Mora AI logo" width="96" height="96">
+  <h1>Mora AI</h1>
+  <p><strong>Find where your build broke.</strong><br>Mora AI reads a failed CI/CD log, names the stage and the likely cause, and waits for your approval before a fix runs.</p>
+  <p>
+    <img alt="Node.js 20" src="https://img.shields.io/badge/Node.js-20-17100c">
+    <img alt="React 18" src="https://img.shields.io/badge/React-18-17100c">
+    <img alt="Three.js" src="https://img.shields.io/badge/Three.js-0.180-17100c">
+    <img alt="Terraform and Kubernetes" src="https://img.shields.io/badge/AWS-Terraform%20%2B%20EKS-ecc06a">
+    <a href="https://github.com/Vineetsahoo/Mora-AI/actions/workflows/ci.yml"><img alt="CI status" src="https://github.com/Vineetsahoo/Mora-AI/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  </p>
+  <p>
+    <a href="https://mora-ai-ten.vercel.app">Live 3D site</a> |
+    <a href="https://mora-ai-rwxr.onrender.com">Live dashboard</a> |
+    <a href="#features">Features</a> |
+    <a href="#run-it-on-your-computer">Run it</a> |
+    <a href="#put-it-online">Put it online</a> |
+    <a href="#guides">Guides</a>
+  </p>
+</div>
 
-The project now runs as a React + TypeScript + Tailwind SaaS-style frontend backed by an Express API for RCA workflows.
+![The front page: "Find where your build broke" over a developer's room at night, with a marble machine on the workbench](docs/images/hero.webp)
+
+## Why Mora AI
+
+A deploy fails at 03:12. The log has thousands of lines, and one of them matters. Mora AI does the first part of the work:
+
+- It reads the log and says what kind of failure it is, how serious, and at which stage.
+- It suggests three steps to fix it.
+- It stops there. The server refuses to run a fix until someone approves it.
+
+If the cloud model can't be reached, a model on your own machine takes over. If that fails too, built-in rules still give an answer.
+
+> **This is a working demo.** The log analysis is real. The three pipelines are sample data, and running a fix updates the demo's own state. It doesn't change your real systems.
+
+## Two parts
+
+| Part | What it is | Folder |
+|---|---|---|
+| **3D site** | One night at 03:12, told by scrolling. It runs on its own and checks logs in your browser. | `site/` |
+| **Dashboard and API** | Trigger a failure, read the analysis, approve it and run the fix. | `frontend/`, `server.js` |
+
+## Screenshots
+
+| Inside the log | Down the pipeline |
+|---|---|
+| ![A tunnel made of log lines, with one red line at the end and the words "One matters."](docs/images/log.webp) | ![The marble machine at its fourth station, Containerize](docs/images/ride.webp) |
+| **The readers** | **Your approval** |
+| ![Bedrock Nova, drawn as a small sun inside a gear ring](docs/images/readers.webp) | ![The inside of a clock, with a lever and a "Hold to approve" button](docs/images/approve.webp) |
+| **If nobody approves** | **If you do** |
+| ![A wet city street at night with every car stopped, and the words "Even the rain stopped."](docs/images/night.webp) | ![Sunrise over the city with green signs on the towers, and the words "Good morning."](docs/images/morning.webp) |
+
+The dashboard, after a failure on a sample pipeline:
+
+![The dashboard, showing which AI providers are available and a new incident with Approve and Execute buttons](docs/images/dashboard.webp)
+
+<p align="center">
+  <img src="docs/images/phone-hero.webp" alt="The front page on a phone" width="30%">
+  <img src="docs/images/phone-approve.webp" alt="The approval scene on a phone" width="30%">
+  <img src="docs/images/phone-night.webp" alt="The stopped city on a phone" width="30%">
+</p>
 
 ## Features
-- SaaS template UI (React + Tailwind + shadcn-compatible structure)
-- Multi-page product content routes (Home, Platform, Bedrock, Ollama, Observability, Docs)
-- Live RCA provider status (Bedrock Nova -> Ollama -> Local fallback chain)
-- Ollama auto-pulls the configured model on startup when it is missing, then falls back locally until it is ready
-- Incident trigger and remediation workflow (trigger -> approve -> execute)
-- Backend metrics endpoint for Prometheus (`/metrics`)
-- Unified dashboard API for frontend (`/api/saas/dashboard`)
-- GitHub Actions CI and manual CD-to-EKS workflows under `.github/workflows`
-- Jenkins pipeline support via a root-level `Jenkinsfile` for cloud execution
-- Optional SonarCloud quality gate integrated into GitHub Actions when secrets are configured
 
-## Local Run
-```bash
+| Area | What you get |
+|---|---|
+| **Analysis** | Category, severity, failed stage, a short explanation and three steps to fix it |
+| **Three readers** | Amazon Bedrock Nova first, then Ollama, then local rules |
+| **Approval** | A fix can't run until the incident is approved, and the server enforces it |
+| **Your own log** | Paste one on the 3D site, or send one to the API |
+| **Monitoring** | Prometheus metrics, 6 alert rules, a ready-made Grafana dashboard, and logs in Loki |
+| **Pipelines** | GitHub Actions for checks and for a manual deploy to EKS, plus a Jenkinsfile |
+| **Infrastructure** | Terraform for AWS, Ansible for a server, Kubernetes files with autoscaling |
+
+### What it looks for
+
+| Category | Words such as | Stage | Severity |
+|---|---|---|---|
+| Build | module not found, build failed | Build | High |
+| Test | assertion, test failed, coverage | Test | Medium |
+| Config | invalid yaml, manifest, env var | Deploy | High |
+| Dependency | version conflict, lockfile | Build | Medium |
+| Infrastructure | OOMKilled, resource quota | Deploy | Critical |
+
+These are the local rules. Bedrock and Ollama read the whole log instead of matching words.
+
+## How it works
+
+```mermaid
+flowchart LR
+  L[Failed log] --> S[Express API]
+  S -->|first| B[Bedrock Nova<br>through AWS Lambda]
+  B -.->|not available| O[Ollama<br>on your machine]
+  O -.->|not available| R[Local rules]
+  B --> I[Incident]
+  O --> I
+  R --> I
+  I --> A{Approved?}
+  A -->|no| W[Nothing runs]
+  A -->|yes| F[Fix runs]
+```
+
+## Built with
+
+| Part | Tools |
+|---|---|
+| 3D site | Three.js, GSAP, Lenis, Vite |
+| Dashboard | React 18, TypeScript, Tailwind CSS, React Router, Vite |
+| Server | Node.js, Express 5 |
+| AI | Amazon Bedrock (Nova Lite), Ollama (Llama 3.2) |
+| Monitoring | Prometheus, Grafana, Loki, Promtail |
+| Delivery | Docker, GitHub Actions, Jenkins, Terraform, Ansible, Amazon EKS |
+
+## Run it on your computer
+
+You need [Node.js](https://nodejs.org) 20.19 or later.
+
+### The dashboard and API
+
+```sh
 npm install
 npm --prefix frontend install
-npm --prefix frontend run build
-npm start
+npm run frontend:build
+npm start                    # open http://localhost:3000
 ```
 
-Open `http://localhost:3000`.
+It works without any AI set up, because the local rules are always there.
 
-### Development (Backend + Frontend)
-Run these in separate terminals:
+While you change the dashboard, run `npm run dev` in one terminal and `npm run frontend:dev` in another, then open http://localhost:5173.
 
-```bash
-# backend (Express API on 3000)
-npm run dev
+### The 3D site
+
+```sh
+cd site
+npm install
+npm run dev                  # open http://localhost:5174
 ```
 
-```bash
-# frontend (Vite on 5173 with proxy to backend)
-npm run frontend:dev
+### Everything, with monitoring
+
+You need [Docker Desktop](https://www.docker.com/products/docker-desktop/), open.
+
+```sh
+npm run docker:up            # app, Prometheus, Grafana, Loki
+npm run docker:up:ollama     # the same, plus Ollama and its model
+npm run docker:down          # stop
 ```
 
-For EC2 access in dev mode, expose Vite to the network:
+| Open | Address |
+|---|---|
+| Dashboard | http://localhost:3000 |
+| Prometheus | http://localhost:9090 |
+| Grafana | http://localhost:3001 (user `admin`, password `admin123`) |
 
-```bash
-npm --prefix frontend run dev -- --host 0.0.0.0
+Change the Grafana password in `docker-compose.yml` before anyone else can reach it.
+
+### Try it
+
+1. On the dashboard, trigger one of the pipelines.
+2. Read the new incident: which provider answered, how serious it is and why.
+3. Approve it, then execute it. The pipeline goes back to healthy.
+
+Or send your own log:
+
+```sh
+curl -X POST http://localhost:3000/api/rca/analyze \
+  -H "Content-Type: application/json" \
+  -d '{"logText":"Pod terminated with OOMKilled due to memory limits."}'
 ```
 
-## Project Structure
-- `site/`: 3D story site (Three.js, static, runs on its own; see `site/README.md`)
-- `server.js`: Express backend and RCA + SaaS APIs
-- `frontend/src/App.tsx`: Routed frontend with dashboard + content pages
-- `frontend/src/components/ui/animated-web3-landing-page.tsx`: Main hero and trigger controls
-- `frontend/src/lib/api.ts`: Backend API client for SaaS endpoints
-- `docs/github-actions-cicd-guide.md`: CI/CD and GitHub Actions flow explanation
+## Settings
 
-## DevOps Stack (Docker + Prometheus + Grafana)
-The repository now includes a monitoring architecture setup:
-- App container on port `3000`
-- Prometheus on port `9090`
-- Grafana on port `3001`
+All of them are optional environment variables.
 
-Run everything:
-```bash
-npm run docker:up
-```
+| Setting | Default | What it is |
+|---|---|---|
+| `PORT` | `3000` | The port the server uses |
+| `RCA_API_URL` | none | Address of the Bedrock Lambda. Without it, Bedrock is skipped. |
+| `BEDROCK_MODEL_ID` | `amazon.nova-lite-v1:0` | The Bedrock model name shown on the dashboard |
+| `OLLAMA_ENABLED` | `true` | Set to `false` to skip Ollama |
+| `OLLAMA_URL` | `http://127.0.0.1:11434` | Where Ollama runs |
+| `OLLAMA_MODEL` | `llama3.2` | The Ollama model |
+| `OLLAMA_AUTO_PULL` | `true` | Download the model at start if it is missing |
+| `PROVIDER_STATUS_CACHE_TTL_MS` | `30000` | How long provider status is kept, in milliseconds |
 
-Enable Ollama local model profile:
-```bash
-docker compose --profile local-llm up -d --build
-```
+## API
 
-Or use npm shortcut:
-```bash
-npm run docker:up:ollama
-```
+| Request | What it does |
+|---|---|
+| `POST /api/rca/analyze` | Analyses the `logText` you send |
+| `GET /api/saas/dashboard` | Everything the dashboard shows |
+| `POST /api/saas/trigger` | Fails a sample pipeline and opens an incident |
+| `POST /api/saas/incidents/:id/approve` | Approves an incident |
+| `POST /api/saas/incidents/:id/execute` | Runs the fix. Answers 400 if it isn't approved. |
+| `GET /api/rca/providers` | Which providers are available |
+| `GET /metrics` | Metrics for Prometheus |
+| `GET /health` | Health check |
 
-Stop stack:
-```bash
-npm run docker:down
-```
+## Put it online
 
-URLs:
-- App: `http://localhost:3000`
-- Prometheus: `http://localhost:9090`
-- Grafana: `http://localhost:3001` (user: `admin`, pass: `admin123`)
+### Free: Vercel and Render
 
-Metrics endpoint exposed by backend:
-- `GET /metrics`
+1. **Vercel**, for the 3D site: import this repository and set the root directory to `site`.
+2. **Render**, for the dashboard and API: create a web service from this repository with Docker, and set `OLLAMA_ENABLED=false`. The health check is `/health`.
 
-## GitHub Actions Flow
+Render's free plan sleeps when nobody visits, so the first visit after that is slow.
 
-- `ci.yml`: install dependencies, validate backend syntax, build frontend, build Docker image.
-- `ci.yml`: waits for backend readiness and checks the RCA provider status endpoint.
-- `ci.yml`: optional SonarCloud scan when `SONAR_TOKEN`, `SONAR_ORGANIZATION`, and `SONAR_PROJECT_KEY` are configured.
-- `ci.yml`: multi-stage jobs (`backend-check`, `frontend-build`, `api-smoke`, `sonar-scan`, `docker-build`).
-- `cd-eks.yml`: manual deploy workflow that builds/pushes image to ECR and rolls out to EKS.
-- `Jenkinsfile`: cloud pipeline support for Bedrock RCA smoke test and optional SonarCloud quality gate.
+### AWS
 
-Detailed guide:
-- `docs/github-actions-cicd-guide.md`
-
-## AWS Infrastructure with Terraform
-Terraform files are under `infra/terraform/aws`.
-
-Default region is set to **North Virginia (`us-east-1`)**.
-
-1. Copy variables:
-```bash
+```sh
 cd infra/terraform/aws
-cp terraform.tfvars.example terraform.tfvars
-```
-2. Update `terraform.tfvars` with your values (`key_name`, `allowed_ssh_cidr`).
-3. Enable architecture components as needed:
-	- `enable_ecr = true` for image registry
-	- `enable_eks = true` for Kubernetes control plane + node group
-	- `enable_bedrock = true` for Bedrock invocation IAM role/policy
-	- `enable_lambda = true` for Bedrock Nova RCA Lambda + API Gateway
-	- `enable_cloudwatch_log_group = true` for central logs
-3. Deploy:
-```bash
+cp terraform.tfvars.example terraform.tfvars   # then edit it
 terraform init
 terraform plan
 terraform apply
 ```
-4. Use outputs (`app_url`, `prometheus_url`, `grafana_url`, `ecr_repository_url`, `eks_cluster_name`, `bedrock_runtime_role_arn`, `rca_api_url`).
 
-## Kubernetes (EKS) Application Manifests
-Kubernetes manifests are under `infra/k8s`.
+In `terraform.tfvars`:
 
-1. Build and push your app image to ECR.
-2. Replace `REPLACE_WITH_ECR_IMAGE_URI` in `infra/k8s/deployment.yaml`.
-3. Configure kubectl for EKS:
-```bash
-aws eks update-kubeconfig --region us-east-1 --name <eks_cluster_name>
-```
-4. Apply manifests:
-```bash
-kubectl apply -f infra/k8s/namespace.yaml
-kubectl apply -f infra/k8s/deployment.yaml
-kubectl apply -f infra/k8s/service.yaml
-kubectl apply -f infra/k8s/hpa.yaml
-```
+- Set `key_name`, and set `allowed_ssh_cidr` to your own address.
+- Set `lambda_zip_path = "../../lambda/rca/cppe-bedrock-rca.zip"`, or `enable_lambda = false` if you don't want Bedrock.
+- `enable_eks` is off. Turning it on adds a Kubernetes cluster, which costs money while it runs.
 
-## One-Command CI/CD to EKS
-Run this from WSL (Ubuntu) to execute the full flow in one command:
+After that:
 
-- Sync latest workspace into `~/MoraAI`
-- Deploy/update EC2 stack via Ansible
-- Build and push Docker image to ECR via Ansible
-- Apply Kubernetes manifests to `moraai-eks`
-- Restart rollout and verify `/health` through the EKS LoadBalancer
+- **A single server:** use the Ansible files in `infra/ansible`.
+- **Kubernetes:** use the files in `infra/k8s`, or run the **CD to EKS** workflow on GitHub.
+- **Ansible, image and Kubernetes together:** run `npm run cicd:deploy:eks` from Linux or WSL.
 
-```bash
-cd ~/MoraAI
-bash infra/deploy-cicd-to-eks.sh
-```
+The [deployment guide](docs/deployment-commands-guide.md) has each step in order.
 
-By default, this skips full EC2 reprovisioning and performs the fast path (build/push ECR + EKS rollout).
-If you also want full EC2 stack reprovision in the same command, run:
+**Before other people rely on it:** there is no sign-in, so anyone who can open the dashboard can approve an incident. Incidents are kept in memory and are lost when the server restarts.
 
-```bash
-RUN_EC2_STACK_SYNC=true bash infra/deploy-cicd-to-eks.sh
-```
+## Checks
 
-Optional npm shortcuts:
+GitHub Actions runs these on every push:
 
-```bash
-# From WSL/Linux
-npm run cicd:deploy:eks
+- the server's syntax, and a full build of the dashboard
+- a start of the real server, with its health and provider addresses
+- a build of the Docker image
+- a SonarQube scan, if you have set one up
 
-# From Windows PowerShell
-npm run cicd:deploy:eks:wsl
-```
+There are no unit tests yet.
 
-## EC2 Provisioning and Deployment with Ansible
-Ansible playbook is under `infra/ansible`.
+## Where things are
 
-1. Copy inventory:
-```bash
-cd infra/ansible
-cp inventory.ini.example inventory.ini
-```
-2. Update:
-- `inventory.ini` with EC2 public IP and SSH key path
-- `group_vars/all.yml` with your Git repository URL/branch
-3. Run deployment:
-```bash
-ansible-playbook -i inventory.ini site.yml
-```
+| Path | What's in it |
+|---|---|
+| `server.js` | The API, the three readers and the metrics |
+| `frontend/` | The dashboard |
+| `site/` | The 3D site, with its own [README](site/README.md) |
+| `infra/` | Terraform, Ansible, Kubernetes and the Bedrock Lambda |
+| `monitoring/` | Prometheus, Grafana, Loki and Promtail settings |
+| `.github/workflows/`, `Jenkinsfile` | The pipelines |
+| `docs/` | The guides, and the images on this page |
 
-This installs Docker on EC2, clones the repository to `/opt/MoraAI`, and runs `docker-compose up -d --build`.
+## Guides
 
-## Demo Steps
-1. Open dashboard and trigger run for any pipeline.
-2. If failure occurs, inspect incident details.
-3. Approve remediation in detail pane.
-4. Execute remediation and observe state recovery.
-
-## Architecture Tooling Coverage
-- Terraform: AWS VPC + subnet + security group + EC2 host
-- Terraform (optional managed services): ECR, EKS, CloudWatch log group, Bedrock runtime IAM role, Lambda + API Gateway for Bedrock Nova RCA
-- Ansible: Server provisioning and stack deployment
-- Docker: App and monitoring orchestration
-- Prometheus: Metrics scraping from `/metrics`
-- Grafana: Auto-provisioned datasource and MoraAI dashboard
-- AWS Services: EC2, VPC networking, Security Groups, Internet Gateway, ECR, EKS, CloudWatch, Bedrock-ready IAM
+- [How it works from start to finish](docs/project-flow.md)
+- [Deployment commands](docs/deployment-commands-guide.md)
+- [Bedrock and Lambda](docs/bedrock-lambda-integration-guide.md)
+- [GitHub Actions](docs/github-actions-cicd-guide.md)
+- [Infrastructure plan](docs/infrastructure-rollout-plan.md)
