@@ -29,6 +29,8 @@ let phase = 'green'; // green, running, stopped, approved
 
 // ---------- the story, in words ----------
 function paint() {
+  state.phase = phase;
+  state.incident = incident;
   document.body.dataset.phase = phase;
   const stopped = phase === 'stopped';
   const known = !!incident && phase !== 'approved';
@@ -355,7 +357,8 @@ const hinted = new Set();
 let tipUntil = 0;
 let gripped = null; // { id, x, y, moved }
 let pickAt = null; // the last pointer position not looked up yet
-const onScene = (target) => target.matches?.('section, .pin, main');
+// With the words out of the way the page itself is what gets the pointer.
+const onScene = (target) => target.matches?.('section, .pin, main, body, html, canvas');
 function say(text, x, y, ms = 0) {
   tip.classList.toggle('on', !!text);
   tipUntil = ms ? performance.now() + ms : 0;
@@ -371,7 +374,7 @@ function lookUnder() {
   pickAt = null;
   const thing = free ? world.pick(x, y) : null;
   world.hover(thing);
-  document.body.style.cursor = !thing?.label ? '' : thing.drag ? 'grab' : 'pointer';
+  document.body.style.cursor = !thing?.label ? (roaming && free && !world.seeing() ? 'grab' : '') : thing.drag || thing.carry ? 'grab' : 'pointer';
   const scene = world.where();
   const hint = free && !hinted.has(scene) && world.hint();
   if (hint) {
@@ -384,8 +387,8 @@ function lookUnder() {
 addEventListener(
   'pointermove',
   (e) => {
-    if (e.pointerType !== 'mouse') return;
-    state.hasPointer = true;
+    if (e.pointerType !== 'mouse' && !gripped) return;
+    state.hasPointer = e.pointerType === 'mouse';
     state.tx = (e.clientX / innerWidth) * 2 - 1;
     state.ty = (e.clientY / innerHeight) * 2 - 1;
     if (gripped) {
@@ -393,6 +396,11 @@ addEventListener(
       [gripped.x, gripped.y] = [e.clientX, e.clientY];
       gripped.moved += Math.abs(dx) + Math.abs(dy);
       if (gripped.drag) world.drag(gripped.id, dx / innerHeight, dy / innerHeight);
+      if (gripped.carry && gripped.moved > 6) {
+        // only once it is clearly a drag: a click on Mora is a hello
+        if (!gripped.lifted) (world.grab(gripped, e.clientX, e.clientY), (gripped.lifted = true), say(''), (document.body.style.cursor = 'grabbing'));
+        world.carry(e.clientX, e.clientY);
+      }
       return;
     }
     pickAt = { x: e.clientX, y: e.clientY, free: onScene(e.target) };
@@ -400,22 +408,26 @@ addEventListener(
   { passive: true },
 );
 addEventListener('pointerdown', (e) => {
+  dragged = false;
   if (e.button || !world || !onScene(e.target)) return;
-  const thing = world.pick(e.clientX, e.clientY);
+  let thing = world.pick(e.clientX, e.clientY);
+  if (roaming && !world.seeing() && !thing?.drag && !thing?.carry && !thing?.hold) thing = { id: 'orbit', drag: true };
   if (!thing) return;
-  // On a touch screen a drag is a scroll, so only the levers, which are held, take the finger.
-  if (e.pointerType !== 'mouse' && !thing.hold) return;
-  if (thing.drag || thing.hold) e.preventDefault();
+  // On a touch screen a drag is a scroll, so only the levers take the finger. Unless you came in to look around.
+  if (e.pointerType !== 'mouse' && !thing.hold && !roaming) return;
+  if (thing.drag || thing.hold || thing.carry) e.preventDefault();
   gripped = { ...thing, x: e.clientX, y: e.clientY, moved: 0 };
   if (thing.drag) document.body.style.cursor = 'grabbing';
   if (thing.hold) startPull();
 });
 const drop = () => {
   if (gripped?.hold) letGo();
-  if (gripped?.moved > 6) justDragged = performance.now();
+  if (gripped?.lifted) world.letGo();
+  if (gripped) document.body.style.cursor = '';
+  dragged = gripped?.moved > 6; // the click that follows belongs to the drag, however late it comes
   gripped = null;
 };
-let justDragged = 0;
+let dragged = false;
 ['pointerup', 'pointercancel', 'blur'].forEach((type) => addEventListener(type, drop));
 document.documentElement.addEventListener('pointerleave', () => {
   state.tx = state.ty = 0;
@@ -423,12 +435,122 @@ document.documentElement.addEventListener('pointerleave', () => {
   say('');
 });
 addEventListener('click', (e) => {
-  if (!world || !onScene(e.target) || performance.now() - justDragged < 80) return;
+  if (dragged) return void (dragged = false);
+  if (!world || !onScene(e.target)) return;
   const thing = world.pick(e.clientX, e.clientY);
-  if (thing && !thing.hold) world.act(thing.id);
+  // a click on nothing, close up, is a step back
+  if (world.seeing() && (!thing || thing.id === 'floor') && !world.where()) return back();
+  if (thing && !thing.hold) world.act(thing.id, thing.at);
 });
 // A reader clicked in the scene is the same as its button.
 state.onCore = (i) => document.querySelector(`[data-core="${i}"]:not(:disabled)`)?.click();
+
+// ---------- looking around the room ----------
+let roaming = false;
+let opener = null;
+const bar = $('bar');
+const row = bar.querySelector('.row');
+const tried = new Set();
+/** The buttons under the picture: everything the mouse can do in here, for a thumb or a keyboard. */
+function layBar() {
+  const id = world?.seeing() ?? null;
+  const show = roaming || !!id;
+  document.body.dataset.away = show ? 'on' : 'off';
+  document.body.dataset.roam = roaming ? 'on' : 'off';
+  bar.hidden = !show;
+  if (!show) return;
+  const focused = row.contains(document.activeElement) ? [...row.children].indexOf(document.activeElement) : -1;
+  row.replaceChildren(
+    ...world.menu().map(([name, run]) => {
+      const b = document.createElement('button');
+      b.textContent = name;
+      b.disabled = !run;
+      if (!id && tried.has(name)) b.dataset.done = 'yes';
+      b.onclick = () => {
+        if (!id) tried.add(name);
+        run();
+        layBar();
+      };
+      return b;
+    }),
+  );
+  if (focused >= 0) row.children[Math.min(focused, row.children.length - 1)]?.focus();
+  $('back').textContent = id ? (id === 'book' ? 'Put it back' : 'Step back') : 'Leave the room';
+}
+state.onVisit = state.onMenu = () => layBar();
+function look(on, from) {
+  if (!world || roaming === on) return;
+  roaming = on;
+  if (on) {
+    opener = from;
+    lenis?.stop();
+    world.roam(true);
+  } else {
+    world.see(null);
+    world.roam(false);
+    lenis?.start();
+  }
+  layBar();
+  if (on) row.querySelector('button')?.focus({ focusVisible: false });
+  else opener?.focus({ preventScroll: true, focusVisible: false });
+}
+/** One step out: from a page to the room, from the room to the site. */
+function back() {
+  if (world?.seeing()) world.see(null);
+  else look(false);
+}
+$('back').onclick = back;
+all('[data-roam]').forEach((b) => (b.onclick = () => look(true, b)));
+addEventListener('keydown', (e) => {
+  stir();
+  const onButton = e.target.closest?.('button, a, textarea');
+  if (e.key === 'Escape' && (roaming || world?.seeing())) return (e.preventDefault(), back());
+  if (onButton && (e.key === 'Enter' || e.key === ' ' || e.key === 'Tab')) return;
+  if (e.target.matches?.('textarea')) return;
+  if (world?.key(e)) return e.preventDefault();
+  if (world?.seeing() === 'book' && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) (e.preventDefault(), world.menu()[e.key === 'ArrowRight' ? 1 : 0][1]?.());
+});
+addEventListener(
+  'wheel',
+  (e) => {
+    if (roaming) {
+      if (!world.seeing()) world.zoom(Math.sign(e.deltaY) * Math.min(0.12, Math.abs(e.deltaY) * 0.0012));
+    } else if (world?.seeing()) world.see(null); // scrolling on is leaving
+  },
+  { passive: true },
+);
+addEventListener('touchmove', () => !roaming && world?.seeing() && world.see(null), { passive: true });
+
+// ---------- somebody in the room says something ----------
+const bubble = $('say');
+let talking = null;
+state.onSay = (who, text, ms = 3400) => {
+  bubble.firstElementChild.textContent = text;
+  talking = { who, until: performance.now() + Math.max(ms, 1200 + text.length * 48) };
+};
+function followMouth() {
+  const at = talking && performance.now() < talking.until ? world?.mouth(talking.who) : null;
+  bubble.classList.toggle('on', !!at);
+  if (!at) return;
+  const half = bubble.firstElementChild.offsetWidth / 2 + 12;
+  bubble.style.transform = `translate(${clamp(at.x, half, innerWidth - half).toFixed(1)}px, ${Math.max(at.y, 130).toFixed(1)}px)`;
+}
+
+// ---------- nobody is there ----------
+let lastStir = performance.now();
+function stir() {
+  lastStir = performance.now();
+}
+['pointermove', 'pointerdown', 'wheel', 'touchstart', 'scroll'].forEach((type) => addEventListener(type, stir, { passive: true }));
+function daydream() {
+  const alone = !still && !state.paused && !roaming && !world.seeing() && phase === 'green' && progress.top < 0.02 && performance.now() - lastStir > 45000;
+  world.film(alone);
+  if (alone) document.body.dataset.film = 'reel';
+}
+audio.onSound = (on) => {
+  $('sound').textContent = on ? 'Sound on' : 'Sound off';
+  $('sound').setAttribute('aria-pressed', String(on));
+};
 
 // ---------- start ----------
 const [bootClock, hud] = all('[data-clock]').map(createClock);
@@ -482,6 +604,8 @@ async function start() {
     lenis?.raf(ms);
     onFrame();
     lookUnder();
+    followMouth();
+    if (world) daydream();
     // The table is opaque; do not draw a room nobody can see.
     const cover = $('under').getBoundingClientRect();
     if (world && !document.hidden && !(cover.top <= 0 && cover.bottom >= innerHeight)) world.render(ms / 1000);
@@ -499,7 +623,7 @@ async function start() {
       for (let i = 0; i < frames; i++) onFrame(), world.render((t += 0.045));
       return JSON.stringify(world.info());
     };
-    window.__mora = { world, state, goTo, progress, boxes, shot };
+    window.__mora = { gsap, world, state, goTo, progress, boxes, shot };
   }
 
   await rollTo(BROKE_AT, 0.35);
@@ -507,6 +631,8 @@ async function start() {
     document.body.classList.add('ready');
     lenis?.start();
     world?.open();
+    // Said once, when the room has settled, by the one who would say it.
+    if (!location.hash) gsap.delayedCall(still ? 0.5 : 4.6, () => innerWidth >= 760 && phase === 'green' && progress.top < 0.1 && !roaming && state.onSay('robot', 'You can touch things in here.', 4200));
     const id = location.hash.slice(1);
     if (boxes[id]) goTo(id, LANDINGS[id] ?? 0.5, 0.01);
   };

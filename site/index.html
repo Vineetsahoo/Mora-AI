@@ -25,11 +25,13 @@
 </nav>
 
 <div id="tip" aria-hidden="true"></div>
+<div id="say" role="status"><p></p></div>
+<div id="bar" role="group" aria-label="Things in the room" hidden><div class="row"></div><button id="back">Leave the room</button></div>
 <main>
 <section id="top" class="film" style="--len:270"><div class="pin">
   <h1><span class="mask"><span>Find where</span></span> <span class="mask"><span>your build</span></span> <span class="mask"><span>broke.</span></span></h1>
   <div class="dock">
-    <p class="lede">Mora AI reads the failed log, names the stage and the likely cause, and waits for your approval before a fix runs.</p>
+    <div class="intro"><p class="lede">Mora AI reads the failed log, names the stage and the likely cause, and waits for your approval before a fix runs.</p><button class="link" data-roam>Look around the room</button></div>
     <div class="try"><p id="now" role="status">Every stage is passing. Break one, then scroll.</p><div class="kinds" role="group" aria-label="Choose what goes wrong"></div></div>
   </div>
 </div></section>
@@ -146,7 +148,7 @@
 <section id="end" class="film" style="--len:200"><div class="pin">
   <h2 class="cue huge" data-cue="0.3 1.2" id="endTitle">Someone is still awake.</h2>
   <footer class="cue" data-cue="0.36 1.2">
-    <div class="acts"><a class="go" href="https://github.com/Vineetsahoo/AI-Driven-CI-CD-RCA-Dashboard" target="_blank" rel="noopener">View the code on GitHub</a><button id="again">Break it again</button></div>
+    <div class="acts"><a class="go" href="https://github.com/Vineetsahoo/AI-Driven-CI-CD-RCA-Dashboard" target="_blank" rel="noopener">View the code on GitHub</a><button id="again">Break it again</button><button data-roam>Look around the room</button></div>
     <p>Designed by Vineet Sahoo, Chennai<br>Best DevOps Project 2026</p>
   </footer>
 </div></section>

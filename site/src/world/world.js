@@ -25,6 +25,7 @@ import { CLOCKWORK, createClockwork } from './clockwork.js';
 import { createLogTunnel } from './log-tunnel.js';
 import { createMachine, MACHINE_POS, SCALE, STATIONS } from './machine.js';
 import { MINDS, createMinds } from './minds.js';
+import { MENU } from './props/index.js';
 import { createRoom } from './room.js';
 
 const { lerp, clamp, smoothstep, degToRad, radToDeg } = MathUtils;
@@ -112,16 +113,35 @@ const SPOTS = [
 ];
 const LABEL = {
   chair_top: 'Spin the chair',
-  lamp_arm: 'Knock the lamp',
+  lamp_arm: 'Switch the lamp',
   door_handle: 'Try the door',
-  robot_head: 'Say hello',
-  robot_body: 'Say hello',
   pager: 'Buzz the pager',
   mouse: 'Nudge the mouse',
-  paper_ball: 'Toss it',
   window: 'Wipe the glass, or click for lightning',
   marble: 'Flick the marble',
 };
+// Close-ups. Taking something makes the camera walk over to it; the lens does the rest.
+const VISITS = {
+  shelf: { p: v(3.3, 1.72, -2.5), t: v(3.575, 1.735, -3.45), fov: 30, h: 38, open: 0.7 },
+  book: { p: v(2.9, 1.56, -1.8), t: v(2.9, 1.525, -2.62), fov: 27, h: 36, open: 0.8 },
+  screen: { p: v(2.2, 1.13, -2.42), t: v(1.94, 1.005, -3.32), fov: 34, h: 43, open: 0.3 },
+  mug: { p: v(2.78, 1.06, -2.5), t: v(2.46, 0.86, -3.08), fov: 30, h: 34, open: 0.75 },
+  phones: { p: v(2.72, 1.12, -2.55), t: v(2.58, 0.83, -3.22), fov: 32, h: 36, open: 0.7 },
+  pad: { p: v(2.47, 1.2, -2.83), t: v(2.44, 0.77, -3.27), fov: 36, h: 40, open: 0.4 },
+  drawer: { p: v(2.92, 1.24, -2.02), t: v(2.4, 0.69, -2.86), fov: 30, h: 38, open: 0.6 },
+  poster: { p: v(1.62, 1.5, -2.35), t: v(1.35, 1.5, -3.58), fov: 38, h: 44, open: 0.4 },
+  ball0: { p: v(3.0, 1.75, -0.35), t: v(3.15, 0.55, -2.8), fov: 36, h: 54, open: 0.2 },
+  lamp: { p: v(4.6, 2.3, 0.6), t: v(1.95, 0.95, -3.0), fov: 32, h: 46, open: 0.25 },
+};
+// Left alone, the site turns into a film of the room: slow moves, cut together through black.
+const REEL = [
+  { from: v(2.86, 0.98, -2.72), to: v(2.7, 0.93, -2.66), t: v(2.46, 0.85, -3.08), fov: 26, open: 0.95 },
+  { from: v(3.0, 1.32, -1.9), to: v(3.75, 1.25, -1.85), t: v(3.45, 1.02, -3.2), fov: 27, open: 0.7 },
+  { from: v(1.2, 0.5, -0.8), to: v(1.7, 0.42, -0.95), t: v(2.4, 0.75, -3.2), fov: 34, open: 0.55 },
+  { from: v(3.5, 1.9, -2.4), to: v(3.2, 1.75, -2.45), t: v(3.58, 1.72, -3.45), fov: 26, open: 0.9 },
+  { from: v(2.7, 2.7, -1.2), to: v(2.2, 2.5, -1.6), t: v(2.1, 0.7, -2.95), fov: 36, open: 0.4 },
+];
+const REEL_CUT = 7.5;
 SHOTS.forEach((shot, i) => shot.same && Object.assign(shot, { ...SHOTS[i - 1], ...shot }));
 
 export async function createWorld(canvas, state, data) {
@@ -138,6 +158,7 @@ export async function createWorld(canvas, state, data) {
     inLog: false, // inside any of the scenes that replace the room
     pointed: -1,
     intro: still ? 0 : 1,
+    jolt: 0, // coffee
     focusAt: 5,
     tx: 0, // where the pointer is; px and py ease after it
     ty: 0,
@@ -263,6 +284,15 @@ export async function createWorld(canvas, state, data) {
   let eye = null; // the live camera, for pinning page labels to parts
   let progress = {};
   let seen = [1, 1];
+  let visit = null; // what the camera has gone to look at
+  let roam = false; // walking round the room by hand
+  let walking = 0; // seconds left of the slower, on-foot camera
+  let reel = -1; // seconds into the film that plays when nobody is there
+  let reelShot = -1;
+  let carrying = null; // the pointer, while it holds something
+  const orbit = { yaw: 0.8, pitch: 0.44, far: 9.4, to: { yaw: 0.8, pitch: 0.44, far: 9.4 } };
+  const point = v(0, 0, 0);
+  const caster = new Raycaster();
 
   function shoot(camera, dt, w, h) {
     let i = 0;
@@ -316,7 +346,36 @@ export async function createWorld(canvas, state, data) {
       side *= 1 - opening;
       state.focus = lerp(state.focus, 0.6, opening);
     }
-    const k = still || snap || opening > 0 ? 1 : 1 - Math.exp(-(riding > 0.5 || wall.weight > 0.5 ? 14 : 7) * dt);
+    // Somebody is looking at something, or walking round the room.
+    let near = null;
+    if (visit === 'robot') {
+      const { at } = room.props.robot;
+      near = { p: a.p.copy(at).add(point.set(0.42, 0.42, 1.15)), t: a.t.copy(at).add(point.set(0, 0.19, 0)), fov: 27, h: 34, open: 0.7 };
+      a.p.z = Math.min(a.p.z, 1.6);
+    } else if (visit) near = VISITS[visit];
+    else if (roam) {
+      for (const n of ['yaw', 'pitch', 'far']) orbit[n] += (orbit.to[n] - orbit[n]) * (still ? 1 : 1 - Math.exp(-9 * dt));
+      const flat = Math.cos(orbit.pitch) * orbit.far;
+      near = { p: a.p.set(2 + Math.sin(orbit.yaw) * flat, 0.95 + Math.sin(orbit.pitch) * orbit.far, -2.3 + Math.cos(orbit.yaw) * flat), t: a.t.set(2, 0.85, -2.2), fov: 30, h: 38, open: 0.22 };
+    } else if (reel >= 0) {
+      const n = Math.floor(reel / REEL_CUT);
+      const shot = REEL[n % REEL.length];
+      if (n !== reelShot) ((reelShot = n), (snap = true));
+      near = { p: a.p.lerpVectors(shot.from, shot.to, (reel % REEL_CUT) / REEL_CUT), t: shot.t, fov: shot.fov, h: 30, open: shot.open };
+      reel += dt;
+    }
+    if (near) {
+      goal.p.copy(near.p);
+      goal.t.copy(near.t);
+      fovGoal = near.fov;
+      hGoal = near.h;
+      side = 0;
+      state.focus = near.open;
+      walking = 1.6;
+    } else walking = Math.max(0, walking - dt);
+    state.jolt *= Math.exp(-1.5 * dt);
+    fovGoal *= 1 - 0.05 * state.jolt;
+    const k = walking > 0 && !still && !snap ? 1 - Math.exp(-(near && roam && !visit ? 6 : 3.4) * dt) : still || snap || opening > 0 ? 1 : 1 - Math.exp(-(riding > 0.5 || wall.weight > 0.5 ? 14 : 7) * dt);
     snap = false;
     cam.p.lerp(goal.p, k);
     cam.t.lerp(goal.t, k);
@@ -325,8 +384,9 @@ export async function createWorld(canvas, state, data) {
     cam.fov += (Math.max(fovGoal, Math.min(needed, 78)) - cam.fov) * k;
     const hero = scroll < marks[1];
     cam.x += ((phone ? 0 : -side * 0.155 * w) - cam.x) * k;
-    cam.y += ((phone && !riding && side ? (hero ? -0.02 : 0.17) * h : 0) - cam.y) * k;
+    cam.y += ((phone && !riding && side ? (hero ? -0.02 : 0.17) * h : near && reel < 0 ? (phone ? 0.07 : 0.055) * h : 0) - cam.y) * k;
 
+    if (import.meta.env.DEV && state.shotAt) (cam.p.copy(state.shotAt.p), cam.t.copy(state.shotAt.t), (cam.fov = state.shotAt.fov), (cam.x = cam.y = 0)); // review helper
     camera.position.copy(cam.p);
     state.focusAt = Math.max(0.05, cam.p.distanceTo(cam.t) * sharp);
     if (!still && !state.paused && state.hasPointer) {
@@ -369,6 +429,7 @@ export async function createWorld(canvas, state, data) {
 
   const hooks = {
     build,
+    visit: (id) => goSee(id),
     inside(time, dt, w, h) {
       ease(dt);
       seen = [w, h];
@@ -383,6 +444,10 @@ export async function createWorld(canvas, state, data) {
     frame(time, dt, camera, w, h, dawn, uAlarm, uPool) {
       clock = time;
       ease(dt);
+      if (carrying) {
+        caster.setFromCamera({ x: (carrying.x / w) * 2 - 1, y: 1 - (carrying.y / h) * 2 }, camera);
+        room.props.carry(caster.ray, dt, camera);
+      }
       machine.update(time);
       shoot(camera, dt, w, h);
       uAlarm.value = alarm.a * (1 - dawn) * (still ? 1 : 0.88 + 0.12 * Math.sin(time * 3.2));
@@ -431,6 +496,17 @@ export async function createWorld(canvas, state, data) {
     },
   };
 
+  const goSee = (id) => {
+    if (id === visit) return;
+    visit = id;
+    const { books, terminal, robot } = room.props;
+    // sitting on the desk is fine until somebody needs the desk
+    if (['screen', 'pad', 'mug', 'phones', 'drawer'].includes(id) && robot.at.y > 0.4) (robot.go(3.15, -2.1), state.onSay?.('robot', 'I’ll wait down there.', 2200));
+    if (id !== 'book') books.put();
+    if (id === 'screen') terminal.open();
+    else if (terminal.active) (terminal.close(), room.drawScreen());
+    state.onVisit?.(id, roam);
+  };
   const room = await createRoom(canvas, state, data, hooks);
   const setAlarm = (on) => gsap.to(alarm, { a: on, duration: still ? 0 : on ? 0.5 : 1.2, overwrite: 'auto' });
   const passOn = state.onStopped;
@@ -440,8 +516,6 @@ export async function createWorld(canvas, state, data) {
   };
 
   // ---- touching things ----
-  const caster = new Raycaster();
-  const point = v(0, 0, 0);
   const views = { log, minds, clockwork, city };
   const marbleSpot = { id: 'marble', at: v(0, 0, 0), r: 0.03 };
   /** What is under the pointer, as { id, label, drag }, or null. Behind a doorway each scene answers for itself. */
@@ -457,12 +531,14 @@ export async function createWorld(canvas, state, data) {
     machine.marbleAt(marbleSpot.at);
     for (const spot of [...SPOTS, marbleSpot]) {
       const along = point.copy(spot.at).sub(hit.ray.origin).dot(hit.ray.direction);
-      if (along <= 0 || along > far || hit.ray.distanceSqToPoint(spot.at) > spot.r * spot.r) continue;
+      if (along <= 0 || along > Math.min(far, hit.wall + 0.42) || (id && id !== 'floor' && along > far) || hit.ray.distanceSqToPoint(spot.at) > spot.r * spot.r) continue;
       [id, far] = [spot.id, along];
     }
-    const glass = id ? null : room.onPane(hit.ray);
+    const pane = id ? null : room.onPane(hit.ray);
+    const glass = pane && pane.far < hit.wall + 0.12 ? pane : null;
     if (glass) return { id: 'window', label: LABEL.window, glass };
     if (!id) return null;
+    if (room.props.owns(id)) return { id, label: room.props.label(id), carry: room.props.drags(id), far, at: hit.at?.clone() };
     const label = id === 'lever' && machine.info().mode !== 'stopped' ? 'Nothing to approve yet' : (LABEL[id] ?? SPOTS.find((s) => s.id === id)?.label ?? 'Poke the note');
     return { id, label, drag: id === 'chair_top', hold: id === 'lever' };
   }
@@ -477,15 +553,18 @@ export async function createWorld(canvas, state, data) {
     machine.point(!inside && id?.startsWith('station') ? +id[7] : -1);
     for (const name in views) views[name].hover?.(inside === name ? id : null);
   }
-  function act(id) {
+  function act(id, at, from) {
     if (inside) return views[inside].act?.(id);
     if (id.startsWith('station')) return machine.poke(+id[7]);
     if (id === 'marble') return machine.flick();
-    room.act(id);
+    room.act(id, at, from);
   }
   /** Dragged by this much of the screen's height. */
   function drag(id, dx, dy) {
-    if (inside) views[inside].drag?.(id, dx, dy);
+    if (id === 'orbit') {
+      orbit.to.yaw = clamp(orbit.to.yaw - dx * 2.4, 0.1, 1.46);
+      orbit.to.pitch = clamp(orbit.to.pitch + dy * 1.8, 0.06, 1.15);
+    } else if (inside) views[inside].drag?.(id, dx, dy);
     else if (id === 'chair_top') room.swivel(dx * 16);
   }
 
@@ -504,7 +583,7 @@ export async function createWorld(canvas, state, data) {
 
   return {
     render: room.render,
-    debug: { ...room.debug, spot, machine, cam },
+    debug: { ...room.debug, spot, machine, cam, props: room.props },
     calibrate: room.calibrate,
     /** The scenes behind the doorways, in the order you meet them, so that walking in never stalls. */
     async warm() {
@@ -519,6 +598,60 @@ export async function createWorld(canvas, state, data) {
     /** One line about what the pointer does in the scene on screen, for the first time somebody moves it there. */
     hint: () => (inside ? views[inside].hint?.(progress) : null),
     where: () => inside,
+    /** Lift something, move it with the pointer, let it go. */
+    grab(thing, x, y) {
+      room.props.grab(thing.id, thing.far);
+      carrying = { x, y };
+    },
+    carry(x, y) {
+      if (carrying) carrying = { x, y };
+    },
+    letGo() {
+      if (!carrying) return;
+      carrying = null;
+      room.props.release(eye.camera);
+    },
+    /** Walk round the room by hand, or stop. */
+    roam(on) {
+      roam = on;
+      reel = -1;
+      if (on) Object.assign(orbit.to, { yaw: 0.8, pitch: 0.44, far: 9.4 });
+      if (on) Object.assign(orbit, { yaw: 0.8, pitch: 0.44, far: 9.4 });
+    },
+    zoom: (by) => (orbit.to.far = clamp(orbit.to.far * (1 + by), 3.4, 11)),
+    see: goSee,
+    seeing: () => visit,
+    /** Nobody is there: run the film. */
+    film(on) {
+      if (on === reel >= 0) return;
+      reel = on ? 0 : -1;
+      reelShot = -1;
+      if (!on) snap = false;
+    },
+    /** What can be done with what the camera is looking at: [[what it says, do it], ...] */
+    menu() {
+      const { props } = room;
+      if (visit === 'shelf') return props.books.titles.map((t, i) => [t, () => props.act(`book${i}`)]);
+      if (visit === 'book') {
+        const { spread, last } = props.books.where();
+        return [['Page back', spread > 0 && (() => props.books.flip(-1))], ['Page on', spread < last && (() => props.books.flip(1))], ['Another book', () => goSee('shelf')]];
+      }
+      if (visit === 'screen') return ['help', 'status', 'logs', 'break memory', 'approve', 'lights', 'music'].map((c) => [c, () => props.terminal.type(c)]);
+      if (visit === 'ball0') return [['Throw paper', () => props.act('ball0')], ['Empty the bin', () => props.act('bin')]];
+      if (visit === 'lamp') return [['Switch the lamp', () => props.act('lamp')]];
+      if (visit === 'robot') return [['Say hello', () => props.act('robot')], ['Come here', () => props.act('floor', v(2.9, 0, -0.9))], ['Go to the door', () => props.act('floor', v(0.6, 0, -0.75))]];
+      if (visit === 'drawer') return [['Open or close it', () => props.act('drawer')], ['Ask the duck', () => props.act('duck')]];
+      if (visit) return [[props.label(visit), () => props.act(visit)]];
+      return MENU.map(([id, name]) => [name, () => props.act(id, null, 'menu')]);
+    },
+    key: (e) => visit === 'screen' && room.props.terminal.key(e),
+    /** Where on the page the bubble of whoever is talking belongs, or null if they are out of the picture. */
+    mouth(who) {
+      if (inside || !eye) return null;
+      room.props.mouth(who, point).project(eye.camera);
+      const at = { x: ((point.x + 1) / 2) * eye.w, y: ((1 - point.y) / 2) * eye.h };
+      return point.z < 1 && at.x > 0 && at.x < eye.w && at.y > 0 && at.y < eye.h ? at : null;
+    },
     /** Pull back from the marble to the room. */
     open() {
       gsap.to(state, { intro: 0, duration: still ? 0 : 3.6, ease: 'power2.inOut', overwrite: 'auto' });
@@ -595,11 +728,13 @@ export async function createWorld(canvas, state, data) {
       const clockOut = doorway(p.approve, CLOCKWORK.leave, 0.035, 0.05);
       const cityIn = doorway(p.dawn, CITY.enter, 0.025, 0.05);
       const cityOut = doorway(p.dawn, CITY.leave, 0.035, 0.05);
-      state.dip = still ? 0 : Math.max(enter, leave, lensIn, lensOut, clockIn, clockOut, cityIn, cityOut);
+      const cut = reel < 0 ? 0 : 1 - Math.min(1, (reel % REEL_CUT) / 0.7, (REEL_CUT - (reel % REEL_CUT)) / 0.7);
+      state.dip = still ? 0 : Math.max(cut, enter, leave, lensIn, lensOut, clockIn, clockOut, cityIn, cityOut);
       if (lensIn || lensOut) flash.set(minds.color()).multiplyScalar(0.85).toArray(tint);
       else if (clockOut) flash.setRGB(...MOON).lerp(day, state.dawn).toArray(tint);
       else if (cityIn || cityOut) flash.setRGB(...DUSK).lerp(sunny, state.dawn).toArray(tint);
-      state.dipColor.set(...(lensIn || lensOut || clockOut || cityIn || cityOut ? tint : clockIn ? MOON : leave > enter ? EMBER : GLASS));
+      if (cut) state.dipColor.set(0.02, 0.012, 0.009);
+      else state.dipColor.set(...(lensIn || lensOut || clockOut || cityIn || cityOut ? tint : clockIn ? MOON : leave > enter ? EMBER : GLASS));
       state.warp = still
         ? 0
         : Math.max(

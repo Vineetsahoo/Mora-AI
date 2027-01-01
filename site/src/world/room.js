@@ -1,7 +1,6 @@
 import {
   ACESFilmicToneMapping,
   AdditiveBlending,
-  Box3,
   BufferAttribute,
   BufferGeometry,
   CanvasTexture,
@@ -55,6 +54,8 @@ import { audio } from './audio.js';
 import { createBoard } from './board.js';
 import { createGrade } from './grade.js';
 import { PANE, createPane } from './pane.js';
+import { cutOut } from './props/cut.js';
+import { CUTS, createProps } from './props/index.js';
 import { wind } from './wind.js';
 
 var vec = (r = 0, e = 0, t = 0) => new Vector3(r, e, t),
@@ -194,6 +195,8 @@ export async function createRoom(canvas, state, data, ext) {
     },
     // How strongly the one moving, shadow-casting lamp lights the baked room.
     uPool = { value: 0 },
+    uOff = { value: 0 }, // the desk lamp is out
+    lampWanted = true,
     uTime = { value: 0 },
     uFlash = { value: 0 }, // lightning, 0..1
     uLampPos = {
@@ -297,6 +300,7 @@ export async function createRoom(canvas, state, data, ext) {
             uPool: uPool,
             uTime: uTime,
             uFlash: uFlash,
+            uOff: uOff,
           }),
             (ee.vertexShader =
               `varying vec3 vW;
@@ -311,7 +315,7 @@ export async function createRoom(canvas, state, data, ext) {
             'mix( lightMapTexel.rgb, texture2D( lm2, vLightMapUv ).rgb, uDawn ) * lightMapIntensity',
           );
           ee.fragmentShader =
-            `uniform sampler2D lm2; uniform float uDawn; uniform float uAlarm; uniform float uPool; uniform float uTime; uniform float uFlash; uniform vec3 uLamp; varying vec3 vW;
+            `uniform sampler2D lm2; uniform float uDawn; uniform float uAlarm; uniform float uPool; uniform float uTime; uniform float uFlash; uniform float uOff; uniform vec3 uLamp; varying vec3 vW;
 float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,vec3(1.,57.,113.));
   #define H(o) fract(sin(n+o)*43758.5453)
   return mix(mix(mix(H(0.),H(1.),f.x),mix(H(57.),H(58.),f.x),f.y),mix(mix(H(113.),H(114.),f.x),mix(H(170.),H(171.),f.x),f.y),f.z); }
@@ -354,6 +358,8 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
     float rim=min(min(vW.y-1.104,1.896-vW.y),min(vW.z+3.046,-1.854-vW.z));
     lm*=mix(.45,1.,smoothstep(0.,.07,rim))*(.62+.38*smoothstep(.0,.55,corkHeight));
   #endif
+  // Lamp out: what is left is the street through the window, and a glow off the monitor.
+  { float night=uOff*(1.-uDawn); float d=distance(vW,vec3(1.9,1.05,-3.0)); lm*=mix(vec3(1.),vec3(.13,.17,.34),night); lm+=night*vec3(.030,.085,.092)/(.25+d*d*1.6); }
   vec3 grade=mix(vec3(1.22,.94,.7),vec3(1.),uDawn)*mix(vec3(1.),vec3(1.1,.46,.38),uAlarm);
   reflectedLight.directDiffuse=pool;
   irradiance=lm*grade*clamp(1.+1.3*dot(normal-nonPerturbedNormal,normalize(uLamp+vViewPosition)),.55,1.5);
@@ -384,33 +390,9 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
       return (matCache.set(N.name, Q), dynMats.push(Q), Q);
     },
     staticRoot = nodes.static;
-  {
-    let N = vec(),
-      Q = vec(),
-      ee = new Box3(vec(3.08, 0.012, -3.625), vec(4.02, 1.12, -2.84));
-    staticRoot.traverse((Se) => {
-      if (!Se.isMesh || ['floor', 'plaster', 'cream'].includes(Se.material.name)) return;
-      let Ke = Se.geometry,
-        yt = Ke.attributes.position,
-        Pt = Ke.index
-          ? Array.from(Ke.index.array)
-          : Array.from(
-              {
-                length: yt.count,
-              },
-              (an, ln) => ln,
-            ),
-        on = [];
-      for (let an = 0; an < Pt.length; an += 3) {
-        Q.set(0, 0, 0);
-        for (let ln = 0; ln < 3; ln++) Q.add(N.fromBufferAttribute(yt, Pt[an + ln]).applyMatrix4(Se.matrixWorld));
-        (Q.divideScalar(3), ee.containsPoint(Q) || on.push(Pt[an], Pt[an + 1], Pt[an + 2]));
-      }
-      on.length < Pt.length && Ke.setIndex(on);
-    });
-  }
+  // Everything that can be picked up comes out of the baked model here, before it gets its material.
+  let pieceOf = null;
   for (let N of ['tray0', 'tray1', 'tray2', 'led0', 'led1', 'led2']) nodes[N] && (nodes[N].visible = !1);
-  (nodes.robot_body.position.set(3.95, 0.032, -1.45), nodes.robot_body.updateMatrixWorld(!0));
   let isStatic = (N) => {
     for (let Q = N; Q; Q = Q.parent) if (Q === staticRoot) return !0;
     return !1;
@@ -420,7 +402,9 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
     const baked = isStatic(N);
     N.material = baked ? makeBaked(N.material) : dynMaterial(N.material);
     N.receiveShadow = baked;
+    N.userData.material = N.material;
   });
+  pieceOf = cutOut(staticRoot, CUTS);
   let firstMesh = (N) => {
       let Q = null;
       return (
@@ -471,6 +455,7 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
       );
     };
   const board = createBoard({ nodes, scene, state, maxAniso, tipLight: leverLight });
+  let terminal = null;
   let screen = makeCanvas(1024, 578),
     typed = 0,
     underline = 0,
@@ -480,8 +465,13 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
       toneMapped: !1,
     });
   firstMesh('screen').material = screenMaterial;
-  function drawScreen() {
+  function drawScreen(time) {
     let N = screen.g;
+    if (terminal?.active) {
+      terminal.draw(N, typeof time === 'number' ? time : 0);
+      screen.t.needsUpdate = true;
+      return;
+    }
     ((N.fillStyle = '#071418'),
       N.fillRect(0, 0, 1024, 578),
       (N.fillStyle = '#10272d'),
@@ -570,7 +560,6 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
       );
       return (scene.add(Q), Q);
     },
-    steam = [0, 1, 2].map(() => makePuff()),
     puffs = [0, 1, 2, 3, 4, 5].map(() =>
       makePuff({
         color: 14205856,
@@ -621,6 +610,7 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
     let gi = new Mesh(Nn, rayMaterial);
     (rays.push(gi), scene.add(gi));
   }
+  let posterPrint = null;
   let dustCount = 90,
     dustPos = new Float32Array(dustCount * 3),
     dustSeed = Array.from(
@@ -647,7 +637,7 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
       (N.fillStyle = '#ece5d3'),
       N.fillRect(0, 0, 512, 688),
       (N.fillStyle = '#16333a'),
-      (N.font = '800 62px "Bricolage Grotesque"'),
+      (N.font = '800 62px "Archivo Variable"'),
       N.fillText('SHIP IT', 40, 90),
       (N.font = '400 24px "JetBrains Mono"'),
       N.fillText('five stages, one at a time', 40, 132),
@@ -668,7 +658,7 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
     });
     dynMats.push(ee);
     let Se = new Mesh(new PlaneGeometry(0.41, 0.55), ee);
-    (Se.position.set(1.35, 1.52, -3.5605), scene.add(Se));
+    (Se.position.set(1.35, 1.52, -3.5605), scene.add(Se), (posterPrint = Se));
   }
   let glossMaterial = new MeshStandardMaterial({
     color: 0,
@@ -720,10 +710,8 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
       );
       return ((yt.rotation.x = -Math.PI / 2), yt.position.set(N, Q, ee), scene.add(yt), yt);
     };
-  (addBlob(1.86, 0.0135, -2.38, 0.8, 0.8),
-    addBlob(3.92, 0.003, -2.72, 0.42, 0.42),
-    addBlob(3.95, 0.004, -1.45, 0.26, 0.2),
-    addBlob(2.47, 0.7535, -3.07, 0.17, 0.17));
+  (addBlob(1.86, 0.0135, -2.38, 0.8, 0.8), addBlob(3.92, 0.003, -2.72, 0.42, 0.42));
+  const blobs = { robot: addBlob(3.95, 0.004, -1.45, 0.26, 0.24), mug: addBlob(2.47, 0.7535, -3.07, 0.17, 0.17) };
   let mouseShadow = addBlob(2.22, 0.758, -3.04, 0.11, 0.15),
     bakeEnvironment = (N) => {
       uDawn.value = N;
@@ -750,7 +738,6 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
       lamp: 0,
       door: 0,
       tray: [0, 0, 0],
-      ball: 0,
       shake: 0,
       mouse: 0,
     },
@@ -766,7 +753,6 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
     }),
     chairSpring = spring(120, 9),
     lampSpring = spring(90, 8),
-    headSpring = spring(140, 12),
     towerSpring = spring(160, 9),
     trayLeds = [0, 1, 2].map((N) => glowMaterial(`led${N}`, 7208858)),
     pagerLed = glowMaterial('pager_led', 16734762),
@@ -780,8 +766,9 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
         duration: still ? 0 : Q.duration,
       }),
     beat = 0,
-    nod = 0,
     rustle = 0,
+    mourned = false,
+    lampAside = 0,
     pagerKick = 0,
     typing = 0,
     lampOn = 1,
@@ -852,7 +839,6 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
             },
           },
         ),
-      (headSpring.to = N === 1 ? rad(-55) : N === 3 ? rad(-20) : 0),
       N === 1 &&
         tween(pose, {
           mouse: 1,
@@ -914,7 +900,6 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
       }),
       tween(pose, {
         lever: -170,
-        ball: 0,
         duration: 0.4,
       }),
       gsap.to(approveLamp, {
@@ -1028,8 +1013,6 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
     pickable = [
       'door_handle',
       'lamp_arm',
-      'robot_head',
-      'robot_body',
       'card0',
       'card1',
       'card2',
@@ -1038,19 +1021,26 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
       'pager',
       'mouse',
       'chair_top',
-      'paper_ball',
     ];
   const eyeTo = vec();
   /** What is under the pointer: { id, far, ray }. The ray is shared, so the caller can test its own things with it. */
   function pick(x, y) {
     pointer.set((x / width) * 2 - 1, -(y / height) * 2 + 1);
     raycaster.setFromCamera(pointer, camera);
-    const hit = raycaster.intersectObjects(
-      pickable.map((name) => nodes[name]),
-      true,
-    )[0];
-    for (let o = hit?.object; o; o = o.parent) if (pickable.includes(o.name)) return { id: o.name, far: hit.distance, ray: raycaster.ray };
-    return { id: null, far: Infinity, ray: raycaster.ray };
+    // the room itself is in the list so that nothing can be touched through a wall or a desk
+    const hit = raycaster.intersectObjects([...pickable.map((name) => nodes[name]), ...props.roots, staticRoot], true)[0];
+    const found = { id: null, far: Infinity, wall: hit?.distance ?? Infinity, ray: raycaster.ray, at: hit?.point };
+    if (hit && !hit.object.userData.material?.lightMap) {
+      for (let o = hit.object; o; o = o.parent) {
+        const id = o.userData.prop ?? (pickable.includes(o.name) ? o.name : null);
+        if (id) return Object.assign(found, { id, far: hit.distance });
+      }
+    } else if (hit) {
+      // a piece that was cut out keeps the baked material, so ask its parents too
+      for (let o = hit.object; o; o = o.parent) if (o.userData.prop) return Object.assign(found, { id: o.userData.prop, far: hit.distance });
+      if (['floor', 'rug'].includes(hit.object.material.name) && hit.point.y < 0.03) return Object.assign(found, { id: 'floor', far: hit.distance });
+    }
+    return found;
   }
   /** Where a ray meets the window, in 0..1 across the glass, or null. */
   function onPane({ origin, direction }) {
@@ -1060,8 +1050,14 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
     const at = { x: (eyeTo.x - PANE.x) / PANE.size + 0.5, y: (eyeTo.y - PANE.y) / PANE.size + 0.5, far: k };
     return at.x > 0.03 && at.x < 0.97 && at.y > 0.03 && at.y < 0.97 ? at : null;
   }
-  function act(N) {
-    if (N === 'lamp_arm') ((lampSpring.v += 2.2), (lampOn = 0), setTimeout(() => (lampOn = 1), 70), audio.play('tap'));
+  function toggleLamp() {
+    lampWanted = !lampWanted;
+    lampSpring.v += 1.4;
+    audio.play('tap');
+    return lampWanted;
+  }
+  function act(N, spot, from) {
+    if (N === 'lamp_arm') toggleLamp();
     else if (N === 'door_handle')
       (tween(pose, {
         door: 14,
@@ -1075,16 +1071,14 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
         }),
         audio.play('tap'));
     else if (N === 'chair_top') ((swivel.v += 7), (chairSpring.v += 1.2), audio.play('whirr'));
-    else if (N === 'paper_ball') (tween(pose, { ball: pose.ball > 0.5 ? 0 : 1, duration: 0.7, ease: 'none' }), audio.play('tap'));
+    else if (props.owns(N) || N === 'lamp' || N === 'shelf') props.act(N, spot, from);
     else if (N === 'plant') ((rustle = 1), wind.blow(0.5), audio.play('rustle'));
     else if (N === 'window') strike();
     else if (N === 'box') (setCover(!coverOpen), (towerSpring.v += 0.02));
     else if (N.startsWith('card')) {
       board.poke(+N[4]);
     } else
-      N.startsWith('robot')
-        ? ((headSpring.v += 4), audio.play('ping'))
-        : N === 'pager'
+      N === 'pager'
           ? (pagerKick = 1)
           : tween(pose, {
               mouse: pose.mouse > 0.5 ? 0 : 1,
@@ -1140,7 +1134,7 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
   const warmth = new Map();
   let hovered = null;
   const WARM = new Color(0xffb070);
-  for (const name of ['chair_top', 'lamp_arm', 'door_handle', 'robot_head', 'robot_body', 'pager', 'mouse', 'paper_ball']) {
+  for (const name of ['chair_top', 'lamp_arm', 'door_handle', 'pager', 'mouse']) {
     const list = [];
     nodes[name].traverse((o) => {
       if (!o.isMesh || /eyes|led|bulb/.test(o.name + (o.parent?.name ?? ''))) return;
@@ -1152,6 +1146,7 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
   function hover(name) {
     hovered = name;
     board.hover(name?.startsWith('card') ? +name[4] : -1);
+    props.hover(name);
   }
   function render(N) {
     const rawDt = N - lastTime;
@@ -1199,18 +1194,19 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
       colour.toward('room', 'dawnRoom', ee, still ? 9 : Q),
       halate(),
       pane.frame(Se ? N % 1000 : 3, live ? Q : 0),
-      (hemi.intensity = lerp(0.9, 1.5, ee)),
+      (hemi.intensity = lerp(0.9, 1.5, ee) * (1 - 0.72 * uOff.value * (1 - ee))),
       hemi.color.set(11569784).lerp(new Color(16767424), ee),
-      (lampLight.intensity = lerp(1.5, 0.25, ee) * lampOn),
-      (lampBulb.emissiveIntensity = lerp(5, 0.6, ee) * lampOn),
+      (lampLight.intensity = lerp(1.5, 0.25, ee) * lampOn * (1 - uOff.value)),
+      (lampBulb.emissiveIntensity = lerp(5, 0.6, ee) * lampOn * (1 - uOff.value)),
       (sun.intensity = ee * 2.4),
+      (screenLight.intensity = 0.35 + 0.9 * uOff.value),
       (fill.intensity = lerp(0.3, 0.5, ee)),
       (scene.environment = ee < 0.5 ? envNight : envDawn),
-      (scene.environmentIntensity = ee < 0.5 ? lerp(1.2, 0.5, ee * 2) : lerp(0.5, 0.9, ee * 2 - 1)),
+      (scene.environmentIntensity = (ee < 0.5 ? lerp(1.2, 0.5, ee * 2) : lerp(0.5, 0.9, ee * 2 - 1)) * (1 - 0.8 * uOff.value * (1 - ee))),
       (glossMaterial.envMap = scene.environment),
       uLampPos.value.copy(lampLight.position).applyMatrix4(camera.matrixWorldInverse),
       (bloom.strength = lerp(0.4, 0.22, ee)),
-      (renderer.toneMappingExposure = lerp(1.78, 1.08, ee)),
+      (renderer.toneMappingExposure = lerp(1.78, 1.08, ee) * (1 + 0.22 * state.jolt)),
       screenMaterial.color.setScalar(lerp(1, 0.75, ee) * (Se ? 1 + (Math.random() - 0.5) * 0.05 : 1)),
       (rayMaterial.uniforms.o.value = smoothstep(ee, 0.35, 1)),
       rays.forEach((Ee) => (Ee.visible = ee > 0.35)),
@@ -1231,6 +1227,9 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
       turn('cover', AXIS_Z, rad(pose.cover)),
       turn('lever', AXIS_Z, rad(pose.lever)),
       turn('lamp_arm', lampAxis, lampSpring.step(Q) * 0.35),
+      // it turns its head away so that whoever sits down can read the screen
+      (lampAside += ((terminal.active ? -1.55 : 0) - lampAside) * (still ? 1 : 1 - Math.exp(-4.5 * Q))),
+      nodes.lamp_arm.quaternion.premultiply(quat.setFromAxisAngle(KT, lampAside)),
       turn('door_handle', AXIS_X, rad(pose.door)));
     swivel.a += swivel.v * Q;
     swivel.v *= Math.exp(-0.9 * Q);
@@ -1240,14 +1239,10 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
       w.k = Math.abs(to - w.k) < 0.002 ? to : w.k + (to - w.k) * (1 - Math.exp(-14 * Q));
       for (const m of w.list) (m.emissive.copy(WARM), (m.emissiveIntensity = w.k));
     }
-    // The robot watches the pointer, unless the story wants it to look somewhere.
-    const watch = Se && state.hasPointer && beat === 0 ? 1 : 0;
-    if (beat === 0) headSpring.to = watch * state.px * 0.95;
-    let Ke = headSpring.step(Q);
-    nod += (watch * state.py * 0.35 - nod) * (1 - Math.exp(-6 * Q));
-    (nodes.robot_head.rotation.set(rad(8) * ee + nod, Ke, 0), (nodes.robot_body.rotation.y = Ke * 0.15));
-    let yt = N % 3.7 < 0.1 && Se ? 0 : 1;
-    ((robotEyes.emissiveIntensity = 2.2 * yt * lerp(1, 0.55, ee)), (nodes.robot_eyes.scale.y = 1));
+    const beat3 = props.frame(N, Q, camera, { x: state.px, y: state.py }, true);
+    if (terminal.active) (terminal.frame(Q), drawScreen(N));
+    uOff.value += ((lampWanted ? 0 : 1) - uOff.value) * (1 - Math.exp(-18 * Q));
+    lampSpring.v += beat3.hit > 0.92 && beat3.on ? 0.05 : 0;
     let Pt = towerSpring.step(Q);
     [0, 1, 2].forEach((Ee) => {
       let rt = nodes[`tray${Ee}`];
@@ -1275,13 +1270,6 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
     for (let Ee = 0; Ee < 70; Ee++)
       keyDepth[Ee] > 0 && ((keyDepth[Ee] = Math.max(0, keyDepth[Ee] - Q * 0.045)), placeKey(Ee), (ln = !0));
     (ln && (keys.instanceMatrix.needsUpdate = !0),
-      steam.forEach((Ee, rt) => {
-        let dt = ((N * Se) / 2.8 + rt * 0.33) % 1;
-        (Ee.position.set(2.47 + Math.sin(dt * 5 + rt) * 0.015 + dt * dt * 0.05 * wind.u.value.x, 0.87 + dt * 0.14, -3.07),
-          Ee.scale.setScalar(0.035 + dt * 0.05),
-          (Ee.material.opacity = Se * Math.sin(dt * Math.PI) * 0.11 * (1 - ee)),
-          (Ee.visible = Ee.material.opacity > 0.005));
-      }),
       (puffAge += Q),
       puffs.forEach((Ee, rt) => {
         let dt = puffAge / 0.9;
@@ -1290,7 +1278,7 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
           (Ee.material.opacity = dt < 1 && Se ? (1 - dt) * 0.5 : 0),
           (Ee.visible = Ee.material.opacity > 0.005));
       }));
-    let Nn = 192 + ee * 173,
+    let Nn = 192 + ee * 173 + props.minutes(Q),
       gi = Se ? Math.floor(N) + Math.min(1, (N % 1) / 0.08) * 1 : 0;
     ((nodes.hand_h.rotation.z = -rad(Nn * 0.5)),
       (nodes.hand_m.rotation.z = -rad(Nn * 6)),
@@ -1302,18 +1290,9 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
         dt = Se * (rad(0.7 + 1.9 * air.x) * (Math.sin(air.y * 2.6 + Ee * 0.7) * 0.6 + Math.sin(air.y * 4.1 + Ee * 1.9) * 0.4) + rad(9) * rustle * Math.sin(N * 13 + Ee * 2.1));
       turn(rt, Ee % 2 ? AXIS_X : AXIS_Z, dt);
     }
-    ee > 0.97 &&
-      pose.ball === 0 &&
-      !still &&
-      tween(pose, {
-        ball: 1,
-        duration: 0.7,
-        ease: 'none',
-      });
-    let Ri = still && ee > 0.9 ? 1 : pose.ball,
-      zs = rest.paper_ball.p;
-    (nodes.paper_ball.position.set(zs.x + 1.3 * Ri, zs.y - 0.72 * Ri + Math.sin(Ri * Math.PI) * 0.45, zs.z + 0.23 * Ri),
-      audio.tick(ee),
+    if (ee > 0.97 && !mourned) (mourned = true), props.morning();
+    if (ee < 0.5) mourned = false;
+    (audio.tick(ee),
       ext.before(scene),
       composer.render(),
       ext.after(scene));
@@ -1362,6 +1341,29 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
     }
   }
 
+  const props = createProps({
+    nodes,
+    scene,
+    state,
+    still,
+    piece: pieceOf,
+    blobs,
+    posterExtra: [posterPrint, glosses[2]],
+    wood: { map: textures.timber, normal: normalMaps.timber },
+    aniso: maxAniso,
+    dusk: uDawn,
+    lamp: toggleLamp,
+    visit: ext.visit,
+    say: (who, text, ms) => state.onSay?.(who, text, ms),
+    press(i) {
+      audio.play('key');
+      if (i < 0) return;
+      keyDepth[i] = 0.0045;
+      placeKey(i);
+      keys.instanceMatrix.needsUpdate = true;
+    },
+  });
+  terminal = props.terminal;
   const before = new Set();
   scene.traverse((o) => before.add(o));
   ext.build({ scene, renderer, tex: textures, normal: normalMaps, rough: roughMaps, board });
@@ -1427,6 +1429,7 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
       },
       pick: pick,
       onPane,
+      props,
       rub: pane.rub,
       hover,
       swivel(by) {

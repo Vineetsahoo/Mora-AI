@@ -36,6 +36,10 @@ Shared by every scene:
 | `src/world/traffic.js` | Cars that follow each other (Intelligent Driver Model) and obey the lights |
 | `tools/make-cork.py` | Draws the cork texture |
 
+The props (`src/world/props/`): `cut.js` takes objects out of the baked room model, `robot.js` is Mora, `books.js` the
+runbooks (printed from the rules in `src/incidents.js`), `desk.js` the mug, headphones, notepad, drawer and poster,
+`duck.js` the duck, `toss.js` the paper and the bin, `terminal.js` the monitor. `index.js` ties them together.
+
 To make something touchable in the room, add it to `SPOTS` in `world.js` and handle its id in `act`. The other scenes
 each have their own `pick`, `hover`, `act` and `drag`. With reduced motion on, nothing moves by itself.
 

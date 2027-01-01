@@ -87,8 +87,27 @@ nav .clock { font-size: 1.6rem; opacity: 0; filter: drop-shadow(0 0 10px #0b0705
 .film .pin { user-select: none; -webkit-user-select: none; }
 .film .pin :is(p, h1, h2, dl, ol, li, footer, textarea, .log) { user-select: text; -webkit-user-select: text; }
 
+/* Somebody in the room is talking. Pinned to their head, so it follows them. */
+#say { position: fixed; left: 0; top: 0; z-index: 6; pointer-events: none; will-change: transform; }
+#say p { position: absolute; bottom: .7rem; left: 0; width: max-content; max-width: min(17rem, 60vw); translate: -50% 0; padding: .5rem .85rem .55rem; border-radius: 14px; background: #f6efdf; color: #221812; font-size: 1rem; line-height: 1.35; transform-origin: 50% calc(100% + .7rem); opacity: 0; scale: .95; transition: opacity .13s cubic-bezier(.23, 1, .32, 1), scale .13s cubic-bezier(.23, 1, .32, 1); }
+#say p::after { content: ""; position: absolute; left: calc(50% - .45rem); top: calc(100% - 1px); border: .45rem solid transparent; border-top-color: #f6efdf; border-bottom: 0; }
+#say.on p { opacity: 1; scale: 1; transition-duration: .2s; }
+
+/* Looking around: the words step aside and the room is all there is. */
+#bar { position: fixed; inset: auto 0 0; z-index: 7; display: flex; justify-content: space-between; align-items: end; gap: .8rem 1.5rem; padding: 3.5rem var(--gutter) max(1.3rem, env(safe-area-inset-bottom)); background: linear-gradient(#0b070500, #0b0705d9); pointer-events: none; }
+#bar .row { display: flex; flex-wrap: wrap; gap: .45rem; }
+#bar button { pointer-events: auto; flex: none; padding-inline: .95rem; }
+#bar button[data-done=yes] { border-color: var(--brass); }
+#back { background: var(--brass); border-color: var(--brass); color: var(--walnut); font-weight: 700; }
+@media (hover: hover) { #back:hover:not(:disabled) { background: #ffd98a; border-color: #ffd98a; } }
+main, .scrim { transition: opacity .35s cubic-bezier(.23, 1, .32, 1); }
+body:is([data-away=on], [data-film=reel]) :is(main, .scrim) { opacity: 0; }
+body[data-away=on] main { visibility: hidden; transition: opacity .25s, visibility 0s .25s; }
+body[data-roam=on] { touch-action: none; overscroll-behavior: none; }
+.intro { display: grid; gap: .5rem; justify-items: start; }
+
 /* Display type is wider than its words. The scene behind it can be touched, so only real controls stop the pointer. */
-#top h1, .dock, .try, .film h2.huge, .mind, .ridden, .sunrise, #labels, #end footer { pointer-events: none; }
+#top h1, .dock, .intro, .try, .film h2.huge, .mind, .ridden, .sunrise, #labels, #end footer { pointer-events: none; }
 :is(.dock, .sunrise, #end footer) :is(a, button) { pointer-events: auto; }
 body[data-lean=on] .dock :is(a, button) { pointer-events: none; }
 
@@ -190,6 +209,8 @@ td code { font: 400 .88rem "JetBrains Mono", monospace; color: #e6d3b8; }
 .acts button { padding: .7rem 1.3rem; }
 
 @media (max-width: 759px) {
+  #bar { display: grid; justify-items: start; }
+  #bar .row { flex-wrap: nowrap; overflow-x: auto; pointer-events: auto; margin: 0 calc(var(--gutter) * -1); padding: 0 var(--gutter); max-width: 100vw; scrollbar-width: none; }
   body { font-size: 1rem; }
   .tools .jump, #pause { display: none; }
   .tools button { font-size: .82rem; padding: .35rem .75rem; }
