@@ -1,7 +1,7 @@
 // The five local rules, checked in this order: the first match wins.
 export const STAGES = ['Code Integration', 'Build', 'Test', 'Containerize', 'Deploy'];
 
-const RULES = [
+export const RULES = [
   {
     key: 'build',
     re: /compile|syntax|module not found|build failed/i,

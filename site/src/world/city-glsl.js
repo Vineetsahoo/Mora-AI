@@ -1,11 +1,12 @@
 /*
  * One air, one set of lights and one shadow map for everything in the city.
  *   d     0 the stopped night, 1 approved       sun     how far up the sun has come
+ *   ct    the city's own clock: it only runs once time does     signal  1 where the avenue has green, per crossing
  *   key   the one light that casts shadows: the moon at night, the sun after
  */
 export const COMMON = `
 precision highp float;
-uniform float d, sun, t, mirror, fine; uniform vec3 sunDir, beacon, boltAt, keyDir, keyColor;
+uniform float d, sun, t, ct, mirror, fine; uniform vec2 wind; uniform vec3 signal; uniform vec3 sunDir, beacon, boltAt, keyDir, keyColor;
 uniform sampler2D noiseMap, heightMap, shadowMap2; uniform mat4 shadowMatrix2;
 
 // No sine: the usual one-liner gives different answers on different graphics cards.
@@ -80,13 +81,19 @@ vec3 around(vec3 r){
   return mix(sky,c,wall);
 }
 /** Distance, ground mist lit by the lamps, and shafts of light where the shadow map lets them through. */
+/** The two nearest street lamps, as anything glossy shows them. */
+vec3 glints(vec3 w, vec3 r, float tight){
+  float side=w.x<0.?-1.:1.; vec3 c=vec3(0.);
+  for(int i=0;i<2;i++) for(int j=0;j<2;j++){ vec3 to=vec3((j==0?side:-side)*4.05,2.45,(floor(w.z/8.)+float(i))*8.)-w; float q=dot(to,to); c+=pow(max(0.,dot(r,to/sqrt(q))),tight)/(1.+q*.10); }
+  return c*SODIUM*(1.-d*sun);
+}
 vec3 inAir(vec3 c, vec3 w){
   vec3 to=w-cameraPosition; float far=length(to); vec3 dir=to/far;
-  float thick=1.-exp(-far*mix(.0066,.0046,d));
+  float thick=1.-exp(-far*mix(.0060,mix(.0046,.0034,sun),d));
   float low=(1.-exp(-far*.020))*exp(-max(w.y,0.)*.20);
   vec3 air=haze(dir);
   c=mix(c,air,thick);
-  c=mix(c,mix(air+vec3(.070,.032,.011)*(1.-d*sun),air*1.05,d*sun),low*mix(.50,.44,d));
+  c=mix(c,mix(air+vec3(.070,.032,.011)*(1.-d*sun),air*1.05,d*sun),low*mix(.44,mix(.40,.20,sun),d));
   if(fine>.5&&mirror<.5){
     float reach=min(far,70.), jitter=fract(52.98*fract(dot(gl_FragCoord.xy,vec2(.06711,.00584)))), sum=0.;
     for(int i=0;i<8;i++){ vec3 q=cameraPosition+dir*reach*(float(i)+jitter)/8.; vec3 s=(shadowMatrix2*vec4(q,1.)).xyz;
@@ -139,7 +146,7 @@ void main(){
   bool wallFace=abs(N.y)<.5, onX=abs(N.x)>.5;
   float grime=n1(vec2(onX?w.z:w.x,w.y)*vec2(9.,.7)+id*7.)*.5+n1(w.xz*5.+w.y*3.)*.5;
   vec3 alb; float gloss=.0;
-  if(kind<-5.5){ float go=smoothstep(.4,.6,d); bool red=kind>-6.5; vec3 lamp=red?vec3(7.,.35,.12)*(1.-go):vec3(.15,5.5,1.7)*go; gl_FragColor=vec4(inAir(lamp+(red?vec3(.05,.01,.01):vec3(.01,.04,.02)),w),1.); return; }
+  if(kind<-5.5){ float go=w.z>-3.?signal.x:w.z>-47.?signal.y:signal.z; bool red=kind>-6.5; vec3 lamp=red?vec3(7.,.35,.12)*(1.-go):vec3(.15,5.5,1.7)*go; gl_FragColor=vec4(inAir(lamp+(red?vec3(.05,.01,.01):vec3(.01,.04,.02)),w),1.); return; }
   if(kind<-4.5){ vec3 dye=a1<.3?vec3(.20,.035,.03):a1<.55?vec3(.03,.075,.06):a1<.8?vec3(.035,.045,.085):vec3(.24,.21,.16); alb=dye*(a2>.5?.7+.6*step(.5,fract(w.z*3.2)):1.); }
   else if(kind<-3.5) alb=vec3(.20,.13,.09)*(.7+.5*n1(vec2(atan(l.x,l.z)*30.,1.)));
   else if(kind<-2.5){ gl_FragColor=vec4(inAir(mix(vec3(6.,3.6,1.7),vec3(.35),d*sun),w),1.); return; }
@@ -252,12 +259,19 @@ void main(){
   // ---- wet: a mirror image, stretched towards you and broken by the grain; still water in the low places ----
   float puddle=smoothstep(.47,.60,patches*.7+n1(w.xz*4.)*.3)*mix(.7,1.,road), rough=mix(1.,.12,puddle);
   vec2 bump=(vec2(n1(w.xz*21.),n1(w.zx*21.+77.))-.5)*rough;
+  // rings where the rain lands. At 03:12 they have stopped halfway out, like everything else.
+  float raining=(1.-d*sun)*smoothstep(26.,7.,far)*fine*(1.-mirror); vec2 rings=vec2(0.);
+  if(raining>.01) for(int k=0;k<3;k++){ float many=k==0?1.5:k==1?2.3:3.4; vec2 q=w.xz*many+float(k)*17.3, i=floor(q); float a=h1(i+float(k)*5.), beat=ct*(.7+.5*a)+a*9., age=fract(beat);
+      vec2 o=fract(q)-.5-(vec2(h1(i+floor(beat)*3.1),h1(i.yx+floor(beat)*1.7+9.))-.5)*.36; float l=length(o), r=age*.34, off=(l-r)*46.;
+      rings+=o/max(l,.02)*sin(off)*exp(-off*off*.06)*(1.-age)*smoothstep(.02,.10,r); }
+  rings*=raining; bump+=rings*1.5*(.35+.65*puddle);
   vec4 m=mirrorMatrix*vec4(w,1.); vec2 uv=m.xy/m.w; vec3 seen=vec3(0.); float total=0.;
   for(int i=0;i<5;i++){ float k=(float(i)-2.)*.5; float g=exp(-k*k*1.4); seen+=g*texture2D(mirrorMap,clamp(uv+vec2(bump.x*.035,bump.y*.09+k*.055*rough)*mix(1.,.35,smoothstep(4.,60.,far)),.002,.998)).rgb; total+=g; }
   seen=min(seen/total,vec3(6.));
   float fres=.035+.965*pow(1.-max(0.,dot(-V,N)),5.);
   float wet=mix(.42,1.,puddle)*mix(1.,.45,d*sun);
   c=mix(c*mix(1.,.62,puddle*.6),seen,clamp(fres*1.25+.10*puddle+.045,0.,.92)*wet);
+  c+=glints(w,reflect(V,normalize(vec3(bump.x*.5+rings.x*.6,1.,bump.y*.5+rings.y*.6))),mix(60.,420.,puddle))*mix(.5,3.2,puddle)*wet;
   gl_FragColor=vec4(inAir(c,w),1.);
 }`;
 

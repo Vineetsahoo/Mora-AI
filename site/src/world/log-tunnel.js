@@ -15,6 +15,7 @@ import {
   SRGBColorSpace,
   Vector3,
 } from 'three';
+import { audio } from './audio.js';
 
 // The inside of the failed deploy's log: a square corridor whose walls are log lines.
 const ROWS = 64; // distinct lines in the atlas
@@ -88,6 +89,9 @@ export function createLogTunnel(maxAniso = 8) {
     dim: { value: 1 },
     twist: { value: 0 },
     alarm: { value: 0 },
+    torch: { value: new Vector3(0, 0, 0) }, // where the pointer is on screen, and how bright
+    aspect: { value: 1 },
+    pulse: { value: -99 },
   };
   const material = new ShaderMaterial({
     uniforms,
@@ -96,7 +100,7 @@ export function createLogTunnel(maxAniso = 8) {
     vertexShader: `
       attribute vec2 seed;
       uniform float twist;
-      varying vec2 vUv; varying vec2 vSeed; varying float vZ; varying float vDist;
+      varying vec2 vUv; varying vec2 vSeed; varying float vZ; varying float vDist; varying vec3 vClip;
       void main(){
         vUv = vec2(uv.x, (uv.y + ${ROWS - 1}. - seed.x) / ${ROWS}.);
         vSeed = seed;
@@ -106,11 +110,11 @@ export function createLogTunnel(maxAniso = 8) {
         float a = vDist * vDist * .0009 * twist;              // the corridor winds up ahead of you
         mv.xy = mat2(cos(a), -sin(a), sin(a), cos(a)) * mv.xy;
         mv.x += sin(vDist * .06) * vDist * .035 * twist;
-        gl_Position = projectionMatrix * mv;
+        gl_Position = projectionMatrix * mv; vClip = gl_Position.xyw;
       }`,
     fragmentShader: `
-      uniform sampler2D map; uniform float scan, dim, alarm;
-      varying vec2 vUv; varying vec2 vSeed; varying float vZ; varying float vDist;
+      uniform sampler2D map; uniform float scan, dim, alarm, pulse, aspect; uniform vec3 torch;
+      varying vec2 vUv; varying vec2 vSeed; varying float vZ; varying float vDist; varying vec3 vClip;
       void main(){
         float ink = texture2D(map, vUv).a;
         bool warn = mod(vSeed.x, 8.) == 6.;
@@ -118,6 +122,10 @@ export function createLogTunnel(maxAniso = 8) {
         if (warn) c = vec3(.85,.55,.18);
         float ring = exp(-pow((vZ - scan) * .55, 2.));        // the reader's lamp sweeping the lines
         c += vec3(1.5,1.05,.5) * ring;
+        vec2 off = (vClip.xy / vClip.z - torch.xy) * vec2(aspect, 1.);
+        float lamp = exp(-dot(off, off) * 9.) * torch.z;      // yours, wherever you point it
+        c += c * lamp * 2.6 + vec3(.30,.36,.30) * lamp;
+        float shot = (vDist - pulse) * .32; c += vec3(.35,1.5,1.25) * exp(-shot * shot);
         c = mix(c, vec3(.9,.16,.08), alarm * (.35 + .4 * vSeed.y));
         float fog = exp(-vDist * .034) * smoothstep(.1, 1.6, vDist);
         gl_FragColor = vec4(c * dim, ink * fog);
@@ -193,7 +201,7 @@ export function createLogTunnel(maxAniso = 8) {
   let sweep = 0;
 
   /** p: 0..1 through the section. Returns the scene and camera to draw. */
-  function frame(time, dt, aspect, p, pointer, still) {
+  function frame(time, dt, aspect, p, pointer, still, pointing) {
     const fly = clamp(p / 0.66, 0, 1);
     const eased = fly * fly * (3 - 2 * fly);
     const settle = smoothstep(p, 0.6, 0.88);
@@ -212,11 +220,15 @@ export function createLogTunnel(maxAniso = 8) {
 
     if (!still) sweep = (sweep + dt * 26) % (DEPTH + 30);
     uniforms.scan.value = still ? -99 : -z + ((sweep * 1.0) % 46);
+    const { torch, pulse } = uniforms;
+    torch.value.set(pointer.x, -pointer.y, torch.value.z + ((pointing && !still ? 1 : 0) - torch.value.z) * (1 - Math.exp(-4 * dt)));
+    uniforms.aspect.value = aspect;
+    if (pulse.value > -50) pulse.value = pulse.value > 90 ? -99 : pulse.value + dt * 46;
     uniforms.twist.value = still ? 0 : Math.sin(fly * Math.PI);
     uniforms.dim.value = lerp(1, 0.38, settle);
     uniforms.alarm.value = smoothstep(p, 0.5, 0.8) * 0.8;
     cardMaterial.opacity = smoothstep(p, 0.46, 0.64);
-    return { scene, camera };
+    return { scene, camera, look: ['log', 'log', 0] };
   }
 
   const linesPassed = (p) => {
@@ -224,5 +236,18 @@ export function createLogTunnel(maxAniso = 8) {
     return Math.round(lineCount * fly * fly * (3 - 2 * fly));
   };
 
-  return { scene, camera, frame, setLine, linesPassed, lineCount };
+  return {
+    scene,
+    camera,
+    frame,
+    setLine,
+    linesPassed,
+    lineCount,
+    pick: () => ({ id: 'tunnel' }),
+    act() {
+      uniforms.pulse.value = 0;
+      audio.play('ping');
+    },
+    hint: () => 'The pointer is your torch. Click to send a pulse.',
+  };
 }

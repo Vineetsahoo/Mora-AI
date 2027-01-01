@@ -32,6 +32,7 @@ import {
 } from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { audio } from './audio.js';
+import { clear, patina } from './surface.js';
 
 const { lerp, clamp, smoothstep } = MathUtils;
 const v = (x, y, z) => new Vector3(x, y, z);
@@ -144,6 +145,9 @@ export function createMinds(state) {
     envMapIntensity: 1.6,
   });
 
+  patina(brass, { scale: 0.55, wear: 0.55 });
+  clear(glass, 0.0, 0.5);
+
   // ---- the three lens frames ----
   const minds = NAMES.map((name, i) => {
     const group = new Group();
@@ -181,18 +185,19 @@ export function createMinds(state) {
   });
 
   // ---- 1. Nova: a star ----
-  const nova = { life: { value: 1 }, heat: { value: 1 } };
+  const nova = { life: { value: 1 }, heat: { value: 1 }, lean: { value: v(0, 0, 0) } };
   const star = new Mesh(
     new IcosahedronGeometry(1.15, 24),
     new ShaderMaterial({
       uniforms: { t: uTime, ...nova },
-      vertexShader: `${NOISE} uniform float t,life; varying vec3 p,n,e; varying float d;
+      vertexShader: `${NOISE} uniform float t,life; uniform vec3 lean; varying vec3 p,n,e; varying float d;
         void main(){ p=position; d=n3(normal*2.6+t*.32)*.6+n3(normal*7.-t*.5)*.3; vec3 q=position*(1.+(d-.42)*.34*life);
-        n=normalMatrix*normal; vec4 w=modelViewMatrix*vec4(q,1.); e=-w.xyz; gl_Position=projectionMatrix*w; }`,
+        // the surface is drawn towards the pointer, in loops, the way a field line lifts plasma off the sun
+        n=normalMatrix*normal; vec4 w=modelViewMatrix*vec4(q,1.); float pull=length(lean); if(pull>.001){ float to=max(0.,dot(normalize(n),lean/pull)); w.xyz+=lean*(pow(to,7.)*.55+pow(to,2.)*.10)*(.6+.8*d); } e=-w.xyz; gl_Position=projectionMatrix*w; }`,
       fragmentShader: `${NOISE} uniform float t,life,heat; varying vec3 p,n,e; varying float d;
         void main(){ float a=n3(p*3.4+vec3(0.,t*.4,0.)), b=n3(p*8.5-vec3(t*.7,0.,t*.3)); float cell=smoothstep(.25,.8,a*.62+b*.42);
         float rim=pow(1.-abs(dot(normalize(n),normalize(e))),2.2);
-        vec3 c=mix(vec3(.42,.03,.0),vec3(1.7,.42,.05),cell); c=mix(c,vec3(2.6,1.7,.75),smoothstep(.62,.95,cell)*.9); c+=vec3(2.2,.75,.16)*rim;
+        vec3 c=mix(vec3(.42,.03,.0),vec3(1.7,.42,.05),cell); c=mix(c,vec3(2.6,1.7,.75),smoothstep(.62,.95,cell)*.9); c*=mix(.62,1.,pow(abs(dot(normalize(n),normalize(e))),.6)); c*=1.-.72*smoothstep(.60,.74,n3(p*2.1+vec3(t*.05,3.,0.))); c+=vec3(2.0,.62,.12)*rim; c*=.82;
         vec3 ash=vec3(.05,.035,.03)+vec3(.5,.09,.02)*smoothstep(.66,.8,b);
         gl_FragColor=vec4(mix(ash,c*heat,smoothstep(0.,.5,life)),1.); }`,
     }),
@@ -434,6 +439,11 @@ export function createMinds(state) {
   scene.add(hoops);
 
   // ---- per frame ----
+  const jolt = [0, 0, 0]; // a reader somebody touched
+  let rescan = 0;
+  let over = -1;
+  let reach3 = 0;
+  let lined = 0;
   const eye = v(0, 0, 0);
   const look = v(0, 0, 0);
   const tmp = v(0, 0, 0);
@@ -466,12 +476,14 @@ export function createMinds(state) {
       if (m.wasLife < 0.4 && m.life >= 0.4) audio.play('ping');
       m.wasLife = m.life;
 
-      const pointed = state.pointed === i ? 1 : 0;
+      jolt[i] *= Math.exp(-(i === 1 ? 1.1 : 2.4) * dt);
+      const pointed = state.pointed === i || (over === i && together > 0.5) ? 1 : 0;
       m.lift = (m.lift ?? 0) + (pointed - (m.lift ?? 0)) * (still ? 1 : 1 - Math.exp(-9 * dt));
       m.group.position.lerpVectors(DEEP[i], (phone ? TOGETHER_PHONE : TOGETHER)[i], together);
       m.group.scale.setScalar(lerp(1, phone ? 0.52 : 0.62, together) * (1 + m.lift * 0.07));
-      m.frame.rotation.y = still ? 0 : Math.sin(time * 0.4 + i * 2) * 0.13;
-      m.ridge.rotation.z = still ? 0 : time * 0.05 * (i % 2 ? -1 : 1) + m.active * 0.4;
+      m.frame.rotation.y = still ? 0 : Math.sin(time * 0.4 + i * 2) * 0.13 + (state.hasPointer ? pointer.x * 0.16 : 0);
+      m.frame.rotation.x = still || !state.hasPointer ? 0 : pointer.y * 0.12;
+      m.ridge.rotation.z = still ? 0 : time * 0.05 * (i % 2 ? -1 : 1) + m.active * 0.4 + jolt[i] * 0.9;
       m.rim.emissiveIntensity = (0.1 + 1.5 * m.active + 0.5 * m.lift) * (0.12 + 0.88 * m.life);
       m.tag.visible = together > 0.02;
       m.tag.scale.setScalar(Math.max(0.001, together));
@@ -484,14 +496,21 @@ export function createMinds(state) {
     star.scale.setScalar(0.24 + 0.76 * n + 0.55 * Math.sin(n * Math.PI) * n * (1 - minds[0].power * together));
     star.rotation.y = uTime.value * 0.12;
 
-    llama.life.value = minds[1].life;
+    reach3 += ((over === 0 ? 1 : 0) - reach3) * (1 - Math.exp(-5 * dt));
+    nova.lean.value.set(pointer.x, -pointer.y, 0.35).multiplyScalar(still ? 0 : (0.45 * reach3 + 1.1 * jolt[0]) * n);
+    nova.heat.value *= 1 + 0.8 * jolt[0];
+    lined = together;
+
+    // knocked apart, it puts itself back together
+    llama.life.value = minds[1].life * (1 - 0.8 * smoothstep(jolt[1], 0, 1));
     llama.heat.value = lerp(0.4, 1, minds[1].active);
-    blocks.rotation.y = -0.62 + (still ? 0 : Math.sin(time * 0.35) * 0.22);
+    blocks.rotation.y = -0.62 + (still ? 0 : Math.sin(time * 0.35) * 0.22 + (state.hasPointer ? pointer.x * 0.5 : 0));
 
     // the rules: a light runs down the plates, misses fold away, the match steps out
     const tour = smoothstep(p, FALL[1][1] - 0.02, FALL[1][1] + 0.075);
     minds[2].scan = lerp(tour, (minds[2].scan ?? 0) + (minds[2].active - (minds[2].scan ?? 0)) * (still ? 1 : 1 - Math.exp(-2.6 * dt)), together > 0.99 ? 1 : 0);
-    const scan = minds[2].scan;
+    rescan = Math.max(0, rescan - dt / 1.5);
+    const scan = minds[2].scan * (1 - rescan);
     const line = scan * (match + 0.7);
     plates.forEach((plate, i) => {
       const seen = smoothstep(line, i + 0.1, i + 0.7);
@@ -552,13 +571,34 @@ export function createMinds(state) {
     lastY = eye.y;
     key.position.copy(at).lerp(here.set(0, 2, 2), together).add(v(3.5, 5, 7));
     key.intensity = lerp(90, 150, together);
-    return { scene, camera, bloom: 0.5 };
+    return { scene, camera, bloom: 0.46, look: ['minds', 'minds', 0], focus: still ? 0 : 0.3 * (1 - together) * (1 - out), focusAt: eye.distanceTo(look) };
   }
 
   return {
     scene,
     camera,
     frame,
+    /** Whichever reader is under the pointer. On the way down they answer; in the line-up they are switches. */
+    pick(ray) {
+      for (let i = 0; i < 3; i++) {
+        const { group } = minds[i];
+        if (ray.distanceSqToPoint(group.position) > (2.9 * group.scale.x) ** 2) continue;
+        if (lined > 0.5) return i === 2 ? { id: 'mind2', label: 'Always there' } : { id: `mind${i}`, label: state.off[i] ? `Plug ${NAMES[i]} back in` : `Unplug ${NAMES[i]}` };
+        return { id: `mind${i}`, label: ['Stir it up', 'Knock it apart', 'Check the rules again'][i] };
+      }
+      return null;
+    },
+    hover(id) {
+      over = id ? +id[4] : -1;
+    },
+    act(id) {
+      const i = +id[4];
+      if (lined > 0.5 && i < 2) return state.onCore?.(i);
+      if (still) return;
+      jolt[i] = 1;
+      if (i === 2) rescan = 1;
+      audio.play(['whoosh', 'clunk', 'tap'][i]);
+    },
     color: () => COLORS[Math.max(0, state.off.indexOf(false))],
     write(incident) {
       match = Math.max(0, RULE_KEYS.indexOf(incident.key));
