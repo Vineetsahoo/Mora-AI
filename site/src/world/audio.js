@@ -64,6 +64,9 @@ export const audio = {
       r === 'tap' && noiseHit(3200, 0.12, 0.04),
       r === 'ping' && tone('sine', 880, 875, 0.14, 0.6),
       r === 'whirr' && noiseHit(420, 0.3, 0.5),
+      r === 'rustle' && (noiseHit(5200, 0.16, 0.22), noiseHit(3800, 0.12, 0.3, 0.12)),
+      r === 'thunder' && (noiseHit(90, 0.9, 2.6, 0.5), noiseHit(170, 0.35, 1.4, 0.4)),
+      r === 'spring' && tone('triangle', 240, 520, 0.12, 0.16),
       r === 'cheer' && [523, 659, 784, 1047].forEach((e, t) => tone('triangle', e, e, 0.1, 0.28, t * 0.09)));
   },
 };

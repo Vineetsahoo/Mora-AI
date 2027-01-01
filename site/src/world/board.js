@@ -19,6 +19,7 @@ import {
   Vector3,
 } from 'three';
 import { audio } from './audio.js';
+import { wind } from './wind.js';
 
 const { lerp, clamp, smoothstep } = MathUtils;
 const v = (x, y, z) => new Vector3(x, y, z);
@@ -157,6 +158,7 @@ export function createBoard({ nodes, scene, state, maxAniso, tipLight }) {
       hit: 99, // seconds since it slapped onto the cork
       landed: true,
       poke: 0,
+      near: 0, // 0..1, a pointer is over it
     };
   });
 
@@ -267,6 +269,7 @@ export function createBoard({ nodes, scene, state, maxAniso, tipLight }) {
   const gate = v(3.4, 1.1, -3.1); // where the alert tears off; set per failure
   const path = new CatmullRomCurve3([gate, v(2.9, 1.52, -2.62), v(1.75, 1.5, -2.02), v(0.7, 1.68, -1.98), sheets[0].rest]);
   const story = { flight: 1, p: 0.35, blank: false, idle: true }; // idle: before the log, last night's sheets just hang there
+  let over = -1;
   let kick = 0; // the wall takes the hit
   let lit = false;
   const tmp = v(0, 0, 0);
@@ -298,6 +301,7 @@ export function createBoard({ nodes, scene, state, maxAniso, tipLight }) {
     s.landed = landed;
     s.hit += dt;
     s.poke = Math.max(0, s.poke - dt * 4);
+    s.near += ((over === i ? 1 : 0) - s.near) * (1 - Math.exp(-11 * dt));
     const f = s.falls && !story.blank ? clamp((story.p - s.falls[0]) / (s.falls[1] - s.falls[0]), 0, 1) : 0;
     mesh.visible = a > 0.002;
     pin.visible = mesh.visible && a > 0.86 && f < 0.3;
@@ -337,9 +341,10 @@ export function createBoard({ nodes, scene, state, maxAniso, tipLight }) {
     } else {
       const age = s.hit;
       const swing = still || age > 5 ? 0 : Math.exp(-1.5 * age) * Math.sin(age * 7.5) * (i % 2 ? -0.09 : 0.09);
-      const breath = still ? 0 : Math.sin(time * 0.9 + i * 2) * 0.0016;
+      const air = wind.u.value;
+      const breath = still ? 0 : (0.0008 + 0.0042 * air.x * air.x) * (0.6 + Math.sin(air.y * 2.4 + i * 2)) + s.near * (0.034 + 0.004 * Math.sin(time * 5));
       mesh.position.copy(s.rest);
-      mesh.rotation.set(swing + s.poke * 0.07, 0, 0);
+      mesh.rotation.set(swing + s.poke * 0.07 + s.near * 0.035, 0, 0);
       const slap = still || age > 1.4 ? 0 : Math.exp(-5 * age) * Math.cos(age * 24) * 0.02;
       curl(s, 0.016 + breath + Math.max(-0.012, slap), 0, 0, 0.0035);
     }
@@ -443,6 +448,9 @@ export function createBoard({ nodes, scene, state, maxAniso, tipLight }) {
       words[2] = ['clue', incident.key, incident.severity ?? incident.sev ?? ''];
       words[4] = ['CAUSE', short(incident.hit), 'matched'];
       [0, 2, 4].forEach((i) => draw(i, i === 4 ? inked : 1));
+    },
+    hover(i) {
+      over = i;
     },
     poke(i) {
       sheets[i].hit = 0;

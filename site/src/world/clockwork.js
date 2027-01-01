@@ -20,19 +20,20 @@ import {
   Path,
   PerspectiveCamera,
   PlaneGeometry,
-  PointLight,
   Points,
   SRGBColorSpace,
   Scene,
   ShaderMaterial,
   Shape,
   SphereGeometry,
+  SpotLight,
   TorusGeometry,
   Vector3,
 } from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import gsap from 'gsap';
 import { audio } from './audio.js';
+import { patina, turned } from './surface.js';
 
 const { lerp, clamp, smoothstep } = MathUtils;
 const v = (x, y, z) => new Vector3(x, y, z);
@@ -90,10 +91,11 @@ function gearGeometry(teeth, thick, spokes) {
     bevelEnabled: true,
     bevelSize: 0.022,
     bevelThickness: 0.022,
-    bevelSegments: 1,
-    curveSegments: 10,
+    bevelSegments: 3,
+    curveSegments: 24,
   });
   g.translate(0, 0, -thick / 2);
+  g.setAttribute('span', new BufferAttribute(new Float32Array(g.attributes.position.count).fill(1 / root), 1));
   return g;
 }
 
@@ -138,17 +140,40 @@ export function createClockwork(state) {
   scene.fog = new Fog(night.clone(), 9, 30);
   const camera = new PerspectiveCamera(42, 1, 0.1, 60);
 
-  const brass = new MeshPhysicalMaterial({ color: 0xd9a650, metalness: 1, roughness: 0.36, envMapIntensity: 0.55 });
+  const brass = new MeshPhysicalMaterial({ color: 0xd9a650, metalness: 1, roughness: 0.4, envMapIntensity: 0.62 });
   const bronze = new MeshPhysicalMaterial({ color: 0x9c5a30, metalness: 1, roughness: 0.42, envMapIntensity: 0.5 });
   const steel = new MeshStandardMaterial({ color: 0xaeb6c4, metalness: 1, roughness: 0.28, envMapIntensity: 0.6 });
   const dark = new MeshStandardMaterial({ color: 0x15131a, metalness: 0.8, roughness: 0.45, envMapIntensity: 0.4 });
+  // The wheels get their own finish; plain brass still serves the balance and the lever.
+  const wheel = turned(brass.clone());
+  const wheelBronze = turned(bronze.clone());
+  const wheelSteel = turned(steel.clone());
+  const finish = new Map([
+    [brass, wheel],
+    [bronze, wheelBronze],
+    [steel, wheelSteel],
+  ]);
+  patina(brass, { scale: 1.2, wear: 0.6 });
+  patina(steel, { scale: 1.4, wear: 0.6 });
+  patina(dark, { scale: 1.1, wear: 0.7 });
   const ruby = new MeshPhysicalMaterial({ color: 0xc02338, roughness: 0.12, clearcoat: 1, emissive: 0x3a0208 });
 
   const back = new DirectionalLight(0x8fb4ff, 5);
   back.position.set(-1.5, 3, DIAL);
-  const lamp = new PointLight(0xffb066, 60, 0, 2);
+  const lamp = new SpotLight(0xffb066, 60, 0, 1.15, 0.7, 2);
   lamp.position.set(5.5, 3.5, 6.5);
-  scene.add(back, lamp);
+  lamp.target.position.set(0.6, -0.4, -1.5);
+  lamp.castShadow = true;
+  lamp.shadow.mapSize.set(2048, 2048);
+  lamp.shadow.camera.near = 1;
+  lamp.shadow.camera.far = 24;
+  lamp.shadow.bias = -4e-4;
+  lamp.shadow.normalBias = 0.02;
+  lamp.shadow.radius = 3;
+  // the dial's own light, coming back off the plates towards you
+  const bounce = new DirectionalLight(0x6f8fd8, 0.5);
+  bounce.position.set(-5, -3, 6);
+  scene.add(back, lamp, lamp.target, bounce);
 
   // ---- the train ----
   const gears = [];
@@ -169,7 +194,7 @@ export function createClockwork(state) {
   function gear(teeth, { on, angle = 0, axle, x = 0, y = 0, z = 0, material = brass, spokes = 5, thick = 0.24 }) {
     const id = `${teeth}/${spokes}/${thick}`;
     if (!cache.has(id)) cache.set(id, gearGeometry(teeth, thick, spokes));
-    const mesh = new Mesh(cache.get(id), material);
+    const mesh = new Mesh(cache.get(id), finish.get(material) ?? material);
     if (on) {
       const reach = ((on.teeth + teeth) * M) / 2 + 0.012;
       x = on.x + Math.cos(angle) * reach;
@@ -258,8 +283,8 @@ export function createClockwork(state) {
     return mesh;
   };
   put(new CylinderGeometry(0.1, 0.12, 3.5, 24), steel, 0, 1.75);
-  put(
-    new SphereGeometry(0.46, 48, 32),
+  const ball = put(
+    new SphereGeometry(0.46, 64, 48),
     new MeshPhysicalMaterial({ color: 0xd2281c, roughness: 0.14, clearcoat: 1, emissive: 0x4a0500 }),
     0,
     3.65,
@@ -407,9 +432,16 @@ export function createClockwork(state) {
   );
 
   // ---- state ----
+  scene.traverse((o) => {
+    if (o.isMesh && o.material.isMeshStandardMaterial) o.castShadow = o.receiveShadow = true;
+  });
   const run = { speed: 0, lift: 0, free: 0 };
+  // What a hand adds: against the pawl it springs back, once the train is free it keeps going.
+  const shove = { x: 0, v: 0 };
+  let near = 0; // the pointer is over the red ball
+  let over = null;
   let strain = 0;
-  let turned = 0;
+  let wound = 0;
   let kick = 0;
   let heard = 0;
   const eye = v(0, 0, 0);
@@ -441,7 +473,16 @@ export function createClockwork(state) {
     // straining against the pawl, then running
     strain += (run.lift - strain) * (1 - Math.exp(-14 * dt));
     const moving = state.paused ? 0 : run.speed;
-    turned += moving * dt;
+    wound += moving * dt;
+    if (!still) {
+      if (run.free < 0.5) shove.v += (-shove.x * 260 - shove.v * 9) * dt;
+      else shove.v *= Math.exp(-0.8 * dt);
+      shove.v = clamp(shove.v, -7, 7);
+      shove.x += shove.v * dt;
+      if (run.free < 0.5) shove.x = clamp(shove.x, -0.05, 0.05);
+    }
+    near += ((over === 'ball' ? 1 : 0) - near) * (1 - Math.exp(-10 * dt));
+    ball.material.emissiveIntensity = 1 + near * 3 + strain * 2;
     flow.value += moving * dt * 0.8;
     const shiver = still || run.free ? 0 : strain * strain * Math.sin(time * 61) * 0.007;
     gears.forEach((g) => {
@@ -449,14 +490,14 @@ export function createClockwork(state) {
         const { on, angle, teeth } = g;
         g.turn = angle + Math.PI - Math.PI / teeth + ((angle - on.turn) * on.teeth) / teeth;
       } else if (g.axle) g.turn = g.axle.turn;
-      else g.turn = (turned + strain * 0.045 + shiver) * (g === drive ? 1 : 0.6 * (g.x > 0 ? 1 : -1));
+      else g.turn = (wound + shove.x + strain * 0.045 + shiver) * (g === drive ? 1 : 0.6 * (g.x > 0 ? 1 : -1));
       g.mesh.rotation.z = g.turn;
     });
-    const beat = run.free * Math.sin(time * 7) * 1.5 + strain * 0.25 * (1 - run.free);
+    const beat = run.free * Math.sin(time * 7) * 1.5 + strain * 0.25 * (1 - run.free) + shove.x * 6 * (1 - run.free);
     balance.rotation.z = 0.3 + beat;
     wind(beat);
-    lever.rotation.z = lerp(0.1, -0.62, Math.max(strain * 0.55, run.free)) + shiver * 2;
-    sparks.material.uniforms.hot.value = (1 + strain * 1.6 + kick * 2) * Math.exp(-flow.value * 1.5);
+    lever.rotation.z = lerp(0.1, -0.62, Math.max(strain * 0.55, run.free)) + shiver * 2 - near * 0.03 * (1 - run.free) + shove.x * 0.5 * (1 - run.free);
+    sparks.material.uniforms.hot.value = (1 + strain * 1.6 + kick * 2 + Math.min(2, Math.abs(shove.x) * 40) * (1 - run.free)) * Math.exp(-flow.value * 1.5);
     if (kick > 0.01) kick *= Math.exp(-4 * dt);
     if (run.speed > 0.4 && p > 0.1 && p < 0.92 && time - heard > 0.28) ((heard = time), audio.play('tap'));
 
@@ -467,7 +508,7 @@ export function createClockwork(state) {
     back.color.set(0x8fb4ff).lerp(step2(0xffc27a), dawn);
     back.intensity = lerp(1.7, 3.4, dawn);
     lamp.color.set(0xff9a52).lerp(step2(0xffd9a0), dawn);
-    lamp.intensity = lerp(62, 95, dawn) + kick * 120;
+    lamp.intensity = lerp(118, 150, dawn) + kick * 160;
     scene.background.copy(night).lerp(morning, dawn);
     scene.fog.color.copy(scene.background);
 
@@ -510,15 +551,49 @@ export function createClockwork(state) {
     camera.aspect = aspect;
     camera.setViewOffset(w, h, phone ? 0 : -0.15 * w * settled, phone ? 0.2 * h * settled : 0, w, h);
     camera.updateProjectionMatrix();
-    return { scene, camera, bloom: 0.46, focus: 0.5 * settled + 0.25 * (1 - settled) };
+    return {
+      scene,
+      camera,
+      bloom: 0.42,
+      focus: 0.62 * settled + 0.3 * (1 - settled),
+      focusAt: lerp(eye.distanceTo(look), eye.distanceTo(PIVOT), settled),
+      look: ['clock', 'dawnClock', dawn],
+    };
   }
   const shade = new Color();
   const step2 = (hex) => shade.set(hex);
 
+  const spot = v(0, 0, 0);
   return {
     scene,
     camera,
     frame,
+    /** The red ball first, then whichever wheel is nearest along the ray. */
+    pick(ray) {
+      ball.getWorldPosition(spot);
+      if (ray.distanceSqToPoint(spot) < 0.42) return { id: 'ball', label: run.free ? 'Approved' : 'Hold to approve', hold: true };
+      let best = null;
+      for (const g of gears) {
+        const k = (g.z + 0.15 - ray.origin.z) / ray.direction.z;
+        if (k < 1.2 || (best && k > best.k)) continue;
+        const r = Math.hypot(ray.origin.x + ray.direction.x * k - g.x, ray.origin.y + ray.direction.y * k - g.y);
+        const size = (g.teeth * M) / 2;
+        if (r < size * 1.04 && (r > size * 0.72 || r < size * 0.24)) best = { g, k };
+      }
+      return best && { id: 'wheel', label: run.free ? 'Push the wheel' : 'It is jammed. Try it.', drag: true };
+    },
+    hover(id) {
+      over = id;
+    },
+    act(id) {
+      if (id !== 'wheel') return;
+      shove.v += run.free > 0.5 ? 2.4 : 2.2;
+      audio.play(run.free > 0.5 ? 'tap' : 'clunk');
+    },
+    drag(id, dx, dy) {
+      if (id === 'wheel') shove.v += (dx - dy) * (run.free > 0.5 ? 9 : 14);
+    },
+    hint: () => (still ? null : run.free ? 'The wheels turn now. Push one.' : 'Everything is jammed. Try a wheel, then the red lever.'),
     pull(f) {
       run.lift = f;
     },
@@ -535,6 +610,7 @@ export function createClockwork(state) {
     reset() {
       gsap.killTweensOf(run);
       Object.assign(run, { speed: 0, lift: 0, free: 0 });
+      Object.assign(shove, { x: 0, v: 0 });
       flow.value = 0;
     },
     light(envMap) {

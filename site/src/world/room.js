@@ -8,6 +8,7 @@ import {
   CircleGeometry,
   ClampToEdgeWrapping,
   Color,
+  DepthTexture,
   DirectionalLight,
   DoubleSide,
   Float32BufferAttribute,
@@ -52,6 +53,9 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import gsap from 'gsap';
 import { audio } from './audio.js';
 import { createBoard } from './board.js';
+import { createGrade } from './grade.js';
+import { PANE, createPane } from './pane.js';
+import { wind } from './wind.js';
 
 var vec = (r = 0, e = 0, t = 0) => new Vector3(r, e, t),
   rad = MathUtils.degToRad,
@@ -191,6 +195,7 @@ export async function createRoom(canvas, state, data, ext) {
     // How strongly the one moving, shadow-casting lamp lights the baked room.
     uPool = { value: 0 },
     uTime = { value: 0 },
+    uFlash = { value: 0 }, // lightning, 0..1
     uLampPos = {
       value: vec(),
     },
@@ -224,7 +229,7 @@ export async function createRoom(canvas, state, data, ext) {
     normalMaps = {},
     roughMaps = {};
   for (let [N, Q] of Object.entries(textures)) {
-    let ee = Math.min(512, Q.image.width),
+    let ee = Math.min(N === 'cork' ? 1024 : 512, Q.image.width), // the camera skims the cork, so it keeps every crumb
       Se = Math.round((ee * Q.image.height) / Q.image.width),
       Ke = document.createElement('canvas');
     ((Ke.width = ee), (Ke.height = Se));
@@ -291,6 +296,7 @@ export async function createRoom(canvas, state, data, ext) {
             uAlarm: uAlarm,
             uPool: uPool,
             uTime: uTime,
+            uFlash: uFlash,
           }),
             (ee.vertexShader =
               `varying vec3 vW;
@@ -305,7 +311,7 @@ export async function createRoom(canvas, state, data, ext) {
             'mix( lightMapTexel.rgb, texture2D( lm2, vLightMapUv ).rgb, uDawn ) * lightMapIntensity',
           );
           ee.fragmentShader =
-            `uniform sampler2D lm2; uniform float uDawn; uniform float uAlarm; uniform float uPool; uniform float uTime; uniform vec3 uLamp; varying vec3 vW;
+            `uniform sampler2D lm2; uniform float uDawn; uniform float uAlarm; uniform float uPool; uniform float uTime; uniform float uFlash; uniform vec3 uLamp; varying vec3 vW;
 float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,vec3(1.,57.,113.));
   #define H(o) fract(sin(n+o)*43758.5453)
   return mix(mix(mix(H(0.),H(1.),f.x),mix(H(57.),H(58.),f.x),f.y),mix(mix(H(113.),H(114.),f.x),mix(H(170.),H(171.),f.x),f.y),f.z); }
@@ -360,7 +366,7 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
       vec3 d=vW+L*((-2.86-vW.z)/L.z); if(vW.z>-2.86) moon*=smoothstep(.72,.8,d.y);
       vec3 c=vW+L*((-2.3-vW.z)/L.z); if(vW.z>-2.3) moon*=1.-(1.-smoothstep(.2,.27,abs(c.x-1.86)))*(1.-smoothstep(.93,1.03,c.y));
       float wet=vn(vec3(w.x*17.,w.y*4.+uTime*.55,2.))*.65+vn(vec3(w.x*34.,w.y*7.+uTime*1.1,9.))*.35;
-      irradiance+=vec3(.42,.62,1.)*moon*(.35+1.1*smoothstep(.3,.75,wet))*max(0.,dot(normal,normalize((viewMatrix*vec4(L,0.)).xyz)))*2.1*(1.-uDawn)*(1.-.4*uAlarm); } }
+      irradiance+=vec3(.42,.62,1.)*moon*(.35+1.1*smoothstep(.3,.75,wet))*max(0.,dot(normal,normalize((viewMatrix*vec4(L,0.)).xyz)))*2.1*(1.+5.*uFlash)*(1.-uDawn)*(1.-.4*uAlarm); } }
   iblIrradiance=vec3(0.);
   radiance*=clamp(dot(lm,vec3(.3,.6,.1))*.55,.06,1.);`,
               );
@@ -570,29 +576,8 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
         color: 14205856,
       }),
     ),
-    windowMaterial = new ShaderMaterial({
-      uniforms: {
-        t: {
-          value: 0,
-        },
-        d: uDawn,
-      },
-      vertexShader:
-        'varying vec2 v; void main(){v=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
-      fragmentShader: `varying vec2 v; uniform float t,d;
-    float h(vec2 p){return fract(sin(dot(p,vec2(41.3,289.1)))*43758.5453);}
-    vec3 world(vec2 p){ vec3 n=mix(vec3(.02,.008,.03),vec3(.2,.07,.05),1.-p.y), m=mix(vec3(1.,.5,.22),vec3(.33,.5,.82),smoothstep(.1,.9,p.y)); vec3 c=mix(n,m,d);
-      vec2 g=floor(p*vec2(26.,34.)); vec2 f=fract(p*vec2(26.,34.))-.5; float city=step(.86,h(g))*smoothstep(.42,.05,p.y)*smoothstep(.45,.05,length(f));
-      c+=city*mix(vec3(1.,.55,.2),vec3(.4,.7,1.),h(g+3.))*1.6*(1.-d);
-      float bld=step(p.y,.16+.2*h(vec2(floor(p.x*9.),7.))); c=mix(c,c*.35+city*vec3(.9,.6,.3)*(1.-d),bld);
-      c+=vec3(1.,.75,.45)*smoothstep(.22,0.,length((p-vec2(.62,.3+d*.18))*vec2(1.,1.)))*d*1.8; return c; }
-    void main(){ vec2 p=v; float wet=1.-smoothstep(0.,.5,d); vec2 off=vec2(0.); float shine=0.;
-      for(float i=0.;i<2.;i++){ vec2 s=vec2(11.+i*8.,5.+i*3.); vec2 q=v*s; q.y+=t*(.35+i*.3)*(1.+h(vec2(floor(q.x),i))); vec2 id=floor(q); vec2 f=fract(q)-.5; f.x+=(h(id)-.5)*.6;
-        float r=smoothstep(.16,.08,length(f*vec2(1.,.55)))*step(.62,h(id+i*9.))*wet; off-=f*r*.09; shine+=r*.05*smoothstep(-.1,.2,f.y); }
-      vec3 c=world(p+off)+shine; gl_FragColor=vec4(c,1.); }`,
-    }),
-    windowMesh = new Mesh(new PlaneGeometry(1.2, 1.2), windowMaterial);
-  (windowMesh.position.set(2.55, 1.5, -3.665), scene.add(windowMesh));
+    pane = createPane(uDawn, uFlash);
+  scene.add(pane.mesh);
   let rayDir = vec(-0.28, -0.5, 0.82).normalize(),
     rayMaterial = new ShaderMaterial({
       transparent: !0,
@@ -795,6 +780,8 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
         duration: still ? 0 : Q.duration,
       }),
     beat = 0,
+    nod = 0,
+    rustle = 0,
     pagerKick = 0,
     typing = 0,
     lampOn = 1,
@@ -946,6 +933,8 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
       samples: 4,
     }),
     composer = new EffectComposer(renderer, target);
+  // The scene is always drawn into the second buffer; its depth is what the lens focuses with.
+  composer.renderTarget2.depthTexture = new DepthTexture(1, 1);
   ((composer.renderTarget1.samples = 0), composer.addPass(renderPass));
   let bloom = new UnrealBloomPass(new Vector2(512, 512), 0.32, 0.45, 0.92);
   // Glow is blurry by nature: working at half size looks the same and costs a fraction.
@@ -961,42 +950,10 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
     `${sampleLine} texel = min(max(texel, 0.), 24.);`,
   );
   (composer.addPass(bloom), composer.addPass(new OutputPass()));
-  let grade = new ShaderPass({
-    uniforms: {
-      tDiffuse: {
-        value: null,
-      },
-      res: {
-        value: new Vector2(),
-      },
-      t: {
-        value: 0,
-      },
-      dawn: uDawn,
-      focus: { value: 0 }, // shallow depth of field, sharp in the middle
-      warp: { value: 0 }, // radial smear while passing through the glass
-      dip: { value: 0 }, // 0 = picture, 1 = solid dipColor
-      dipColor: { value: new Vector3(0.027, 0.078, 0.094) },
-    },
-    vertexShader: 'varying vec2 v; void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}',
-    fragmentShader: `uniform sampler2D tDiffuse; uniform vec2 res; uniform float focus,t,dawn,warp,dip; uniform vec3 dipColor; varying vec2 v;
-    // FXAA: MSAA resolves before tone mapping, so bright brass on black still crawls. This settles it.
-    vec3 smoothEdge(vec2 p){ vec2 px=1./res; const vec3 L=vec3(.299,.587,.114); vec3 m=texture2D(tDiffuse,p).rgb;
-      float nw=dot(texture2D(tDiffuse,p+vec2(-1.,-1.)*px).rgb,L), ne=dot(texture2D(tDiffuse,p+vec2(1.,-1.)*px).rgb,L), sw=dot(texture2D(tDiffuse,p+vec2(-1.,1.)*px).rgb,L), se=dot(texture2D(tDiffuse,p+px).rgb,L), ml=dot(m,L);
-      float lo=min(ml,min(min(nw,ne),min(sw,se))), hi=max(ml,max(max(nw,ne),max(sw,se)));
-      if(hi-lo<max(.04,hi*.12)) return m;
-      vec2 d=vec2((sw+se)-(nw+ne),(nw+sw)-(ne+se)); d=clamp(d/(min(abs(d.x),abs(d.y))+max((nw+ne+sw+se)*.03125,.0078)),-6.,6.)*px;
-      vec3 a=.5*(texture2D(tDiffuse,p-d/6.).rgb+texture2D(tDiffuse,p+d/6.).rgb);
-      vec3 q=a*.5+.25*(texture2D(tDiffuse,p-d*.5).rgb+texture2D(tDiffuse,p+d*.5).rgb); float ql=dot(q,L);
-      return ql<lo||ql>hi?a:q; }
-    void main(){ float b=focus*smoothstep(.16,.62,length((v-.5)*vec2(1.15,1.)))*res.y*.012; vec3 c=vec3(0.);
-      if(b>.2){ for(int i=0;i<12;i++){ float a=float(i)*2.39996; float r=sqrt(float(i)/12.); c+=texture2D(tDiffuse,v+vec2(cos(a),sin(a))*r*b/res).rgb; } c/=12.; } else if(warp>.004){ vec2 d=(v-.5)*warp*.34; for(int i=0;i<14;i++){ float k=float(i)/13.; vec2 p=v-d*k; float s=warp*.012;
-        c+=vec3(texture2D(tDiffuse,p-(v-.5)*s).r,texture2D(tDiffuse,p).g,texture2D(tDiffuse,p+(v-.5)*s).b); } c/=14.; }
-      else c=smoothEdge(v);
-      float l=dot(c,vec3(.299,.587,.114)); c=mix(c,c*mix(vec3(1.07,.98,.9),vec3(1.08,1.,.92),dawn),1.-l*.6);
-      c=mix(c,c*c*(3.-2.*c),.18); vec2 q=v-.5; c*=1.-dot(q,q)*.55;
-      c+=(fract(sin(dot(v*res+fract(t)*91.,vec2(12.9898,78.233)))*43758.5453)-.5)*.028; c=mix(c,dipColor,dip); gl_FragColor=vec4(c,1.); }`,
-  });
+  const colour = createGrade({ dawn: uDawn });
+  // As a material, not a plain object: ShaderPass would copy the uniforms, and the grade keeps writing to its own.
+  let grade = new ShaderPass(new ShaderMaterial(colour.shader));
+  grade.uniforms.tDepth.value = composer.renderTarget2.depthTexture;
   composer.addPass(grade);
   let width = 1,
     height = 1;
@@ -1080,16 +1037,28 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
       'card4',
       'pager',
       'mouse',
+      'chair_top',
+      'paper_ball',
     ];
-  function pick(N, Q) {
-    (pointer.set((N / width) * 2 - 1, -(Q / height) * 2 + 1), raycaster.setFromCamera(pointer, camera));
-    let ee = raycaster.intersectObjects(
-      pickable.map((Se) => nodes[Se]),
-      !0,
+  const eyeTo = vec();
+  /** What is under the pointer: { id, far, ray }. The ray is shared, so the caller can test its own things with it. */
+  function pick(x, y) {
+    pointer.set((x / width) * 2 - 1, -(y / height) * 2 + 1);
+    raycaster.setFromCamera(pointer, camera);
+    const hit = raycaster.intersectObjects(
+      pickable.map((name) => nodes[name]),
+      true,
     )[0];
-    if (!ee) return null;
-    for (let Se = ee.object; Se; Se = Se.parent) if (pickable.includes(Se.name)) return Se.name;
-    return null;
+    for (let o = hit?.object; o; o = o.parent) if (pickable.includes(o.name)) return { id: o.name, far: hit.distance, ray: raycaster.ray };
+    return { id: null, far: Infinity, ray: raycaster.ray };
+  }
+  /** Where a ray meets the window, in 0..1 across the glass, or null. */
+  function onPane({ origin, direction }) {
+    const k = (PANE.z - origin.z) / direction.z;
+    if (!(k > 0)) return null;
+    eyeTo.copy(origin).addScaledVector(direction, k);
+    const at = { x: (eyeTo.x - PANE.x) / PANE.size + 0.5, y: (eyeTo.y - PANE.y) / PANE.size + 0.5, far: k };
+    return at.x > 0.03 && at.x < 0.97 && at.y > 0.03 && at.y < 0.97 ? at : null;
   }
   function act(N) {
     if (N === 'lamp_arm') ((lampSpring.v += 2.2), (lampOn = 0), setTimeout(() => (lampOn = 1), 70), audio.play('tap'));
@@ -1105,6 +1074,11 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
           delay: 0.3,
         }),
         audio.play('tap'));
+    else if (N === 'chair_top') ((swivel.v += 7), (chairSpring.v += 1.2), audio.play('whirr'));
+    else if (N === 'paper_ball') (tween(pose, { ball: pose.ball > 0.5 ? 0 : 1, duration: 0.7, ease: 'none' }), audio.play('tap'));
+    else if (N === 'plant') ((rustle = 1), wind.blow(0.5), audio.play('rustle'));
+    else if (N === 'window') strike();
+    else if (N === 'box') (setCover(!coverOpen), (towerSpring.v += 0.02));
     else if (N.startsWith('card')) {
       board.poke(+N[4]);
     } else
@@ -1138,6 +1112,47 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
     AXIS_X = vec(1, 0, 0),
     KT = vec(0, 1, 0),
     AXIS_Z = vec(0, 0, 1);
+  // Halation: bright light scatters in the film base and comes back red. The wide rings of the bloom carry it.
+  function halate() {
+    const k = colour.state.halo;
+    bloom.bloomTintColors.forEach((tint, i) => tint.set(1 + 0.25 * k * (i / 4), 1 - 0.34 * k * (i / 4), 1 - 0.62 * k * (i / 4)));
+  }
+  // Lightning: one soft swell at a time, never a strobe, and at least fourteen seconds apart on its own.
+  let nextBolt = 0,
+    boltAge = 9;
+  function strike() {
+    if (state.dawn > 0.3 || still || boltAge < 1.6) return;
+    boltAge = 0;
+    audio.play('thunder');
+  }
+  function weather(N, dt, live) {
+    if (!nextBolt) nextBolt = N + 9;
+    if (live && N > nextBolt) {
+      nextBolt = N + 14 + Math.random() * 16;
+      if (!state.inLog) strike();
+    }
+    boltAge += dt;
+    uFlash.value = still ? 0 : 0.85 * smoothstep(boltAge, 0, 0.09) * Math.exp(-3.4 * boltAge) * (1 - state.dawn);
+  }
+  // The chair keeps turning for as long as its bearing lets it.
+  const swivel = { a: 0, v: 0 };
+  // Things that answer a pointer glow a little before they are touched.
+  const warmth = new Map();
+  let hovered = null;
+  const WARM = new Color(0xffb070);
+  for (const name of ['chair_top', 'lamp_arm', 'door_handle', 'robot_head', 'robot_body', 'pager', 'mouse', 'paper_ball']) {
+    const list = [];
+    nodes[name].traverse((o) => {
+      if (!o.isMesh || /eyes|led|bulb/.test(o.name + (o.parent?.name ?? ''))) return;
+      o.material = o.material.clone();
+      list.push(o.material);
+    });
+    warmth.set(name, { list, k: 0 });
+  }
+  function hover(name) {
+    hovered = name;
+    board.hover(name?.startsWith('card') ? +name[4] : -1);
+  }
   function render(N) {
     const rawDt = N - lastTime;
     let Q = clamp(N - lastTime, 0, 0.05) || (still ? 0.05 : 0.016);
@@ -1148,6 +1163,9 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
       stepDown();
     }
     const g = grade.uniforms;
+    const live = !still && !state.paused;
+    wind.update(N, live ? Q : 0, still);
+    weather(N, Q, live);
     g.t.value = still ? 0 : N;
     g.warp.value = state.warp;
     g.focus.value = state.inLog ? 0 : state.focus;
@@ -1160,7 +1178,11 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
       renderPass.camera = view.camera;
       renderer.toneMappingExposure = 1;
       bloom.strength = view.bloom ?? 0.42;
-      g.focus.value = view.focus ?? 0;
+      g.focus.value = level > 3 ? 0 : (view.focus ?? 0); // a struggling graphics card gets everything sharp
+      g.focusAt.value = view.focusAt ?? 1;
+      g.lens.value.set(view.camera.near, view.camera.far);
+      colour.toward(...(view.look ?? ['room', 'room', 0]), still ? 9 : Q);
+      halate();
       composer.render();
       return;
     }
@@ -1171,6 +1193,12 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
     ((uDawn.value = ee),
       (uTime.value = Se ? N % 1000 : 3),
       ext.frame(N, Q, camera, width, height, ee, uAlarm, uPool),
+      (g.focus.value = level > 3 ? 0 : state.focus),
+      (g.focusAt.value = state.focusAt),
+      g.lens.value.set(camera.near, camera.far),
+      colour.toward('room', 'dawnRoom', ee, still ? 9 : Q),
+      halate(),
+      pane.frame(Se ? N % 1000 : 3, live ? Q : 0),
       (hemi.intensity = lerp(0.9, 1.5, ee)),
       hemi.color.set(11569784).lerp(new Color(16767424), ee),
       (lampLight.intensity = lerp(1.5, 0.25, ee) * lampOn),
@@ -1181,10 +1209,9 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
       (scene.environmentIntensity = ee < 0.5 ? lerp(1.2, 0.5, ee * 2) : lerp(0.5, 0.9, ee * 2 - 1)),
       (glossMaterial.envMap = scene.environment),
       uLampPos.value.copy(lampLight.position).applyMatrix4(camera.matrixWorldInverse),
-      (bloom.strength = lerp(0.38, 0.22, ee)),
+      (bloom.strength = lerp(0.4, 0.22, ee)),
       (renderer.toneMappingExposure = lerp(1.78, 1.08, ee)),
       screenMaterial.color.setScalar(lerp(1, 0.75, ee) * (Se ? 1 + (Math.random() - 0.5) * 0.05 : 1)),
-      (windowMaterial.uniforms.t.value = Se ? N : 3),
       (rayMaterial.uniforms.o.value = smoothstep(ee, 0.35, 1)),
       rays.forEach((Ee) => (Ee.visible = ee > 0.35)),
       (dustMaterial.opacity = 0.12 + 0.5 * smoothstep(ee, 0.4, 1)),
@@ -1199,14 +1226,26 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
         (dustPos[Ee * 3 + 2] = _r.z));
     }
     ((dustGeo.attributes.position.needsUpdate = !0),
-      (nodes.chair_top.rotation.y = rad(pose.chair)),
+      (nodes.chair_top.rotation.y = rad(pose.chair) + swivel.a),
       (nodes.chair_back.rotation.x = chairSpring.step(Q)),
       turn('cover', AXIS_Z, rad(pose.cover)),
       turn('lever', AXIS_Z, rad(pose.lever)),
       turn('lamp_arm', lampAxis, lampSpring.step(Q) * 0.35),
       turn('door_handle', AXIS_X, rad(pose.door)));
+    swivel.a += swivel.v * Q;
+    swivel.v *= Math.exp(-0.9 * Q);
+    for (const [name, w] of warmth) {
+      const to = name === hovered ? 0.2 : 0;
+      if (w.k === to) continue;
+      w.k = Math.abs(to - w.k) < 0.002 ? to : w.k + (to - w.k) * (1 - Math.exp(-14 * Q));
+      for (const m of w.list) (m.emissive.copy(WARM), (m.emissiveIntensity = w.k));
+    }
+    // The robot watches the pointer, unless the story wants it to look somewhere.
+    const watch = Se && state.hasPointer && beat === 0 ? 1 : 0;
+    if (beat === 0) headSpring.to = watch * state.px * 0.95;
     let Ke = headSpring.step(Q);
-    (nodes.robot_head.rotation.set(rad(8) * ee, Ke, 0), (nodes.robot_body.rotation.y = Ke * 0.15));
+    nod += (watch * state.py * 0.35 - nod) * (1 - Math.exp(-6 * Q));
+    (nodes.robot_head.rotation.set(rad(8) * ee + nod, Ke, 0), (nodes.robot_body.rotation.y = Ke * 0.15));
     let yt = N % 3.7 < 0.1 && Se ? 0 : 1;
     ((robotEyes.emissiveIntensity = 2.2 * yt * lerp(1, 0.55, ee)), (nodes.robot_eyes.scale.y = 1));
     let Pt = towerSpring.step(Q);
@@ -1238,7 +1277,7 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
     (ln && (keys.instanceMatrix.needsUpdate = !0),
       steam.forEach((Ee, rt) => {
         let dt = ((N * Se) / 2.8 + rt * 0.33) % 1;
-        (Ee.position.set(2.47 + Math.sin(dt * 5 + rt) * 0.015, 0.87 + dt * 0.14, -3.07),
+        (Ee.position.set(2.47 + Math.sin(dt * 5 + rt) * 0.015 + dt * dt * 0.05 * wind.u.value.x, 0.87 + dt * 0.14, -3.07),
           Ee.scale.setScalar(0.035 + dt * 0.05),
           (Ee.material.opacity = Se * Math.sin(dt * Math.PI) * 0.11 * (1 - ee)),
           (Ee.visible = Ee.material.opacity > 0.005));
@@ -1256,9 +1295,11 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
     ((nodes.hand_h.rotation.z = -rad(Nn * 0.5)),
       (nodes.hand_m.rotation.z = -rad(Nn * 6)),
       (nodes.hand_s.rotation.z = -rad(gi * 6)));
+    rustle *= Math.exp(-2.6 * Q);
     for (let Ee = 0; Ee < 17; Ee++) {
       let rt = `leaf${Ee}`,
-        dt = Se * rad(1.5) * (Math.sin(N * 1.14 + Ee * 0.7) * 0.6 + Math.sin(N * 1.7 + Ee * 1.9) * 0.4);
+        air = wind.u.value,
+        dt = Se * (rad(0.7 + 1.9 * air.x) * (Math.sin(air.y * 2.6 + Ee * 0.7) * 0.6 + Math.sin(air.y * 4.1 + Ee * 1.9) * 0.4) + rad(9) * rustle * Math.sin(N * 13 + Ee * 2.1));
       turn(rt, Ee % 2 ? AXIS_X : AXIS_Z, dt);
     }
     ee > 0.97 &&
@@ -1385,6 +1426,12 @@ float vn(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); float n=dot(i,ve
         lampOn = on ? 1 : 0;
       },
       pick: pick,
+      onPane,
+      rub: pane.rub,
+      hover,
+      swivel(by) {
+        swivel.v += by;
+      },
       act: act,
       showLog(N) {
         ((shownLog = N), (typed = LOG_LINES.length), (underline = 1), drawScreen());

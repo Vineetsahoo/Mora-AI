@@ -41,6 +41,7 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import gsap from 'gsap';
 import { audio } from './audio.js';
+import { clear, patina } from './surface.js';
 
 var v3 = (r = 0, e = 0, t = 0) => new Vector3(r, e, t),
   { lerp: mix, clamp: clampM, damp: dampM } = MathUtils,
@@ -209,6 +210,11 @@ export function createMachine({ scene: r, renderer: e }, state) {
     iridescenceThicknessRange: [180, 420],
     opacity: 0.3,
   });
+  patina(brass, { scale: 1.6, wear: 0.62 });
+  patina(steel, { scale: 1.9, wear: 0.5 });
+  patina(dark, { scale: 1.4, wear: 0.7 });
+  clear(glass, 0.02, 0.62);
+  clear(lensGlass, 0.05, 0.75);
   let add = (B, z, j = 0, re = 0, x = 0, C = root, F = !0) => {
       let V = new Mesh(B, z);
       return (
@@ -615,7 +621,12 @@ export function createMachine({ scene: r, renderer: e }, state) {
   }
   let glowTex = radialTexture([
       [0, 'rgba(255,255,255,.9)'],
-      [0.25, 'rgba(255,255,255,.35)'],
+      // falls off the way light does, so no glow ever shows the edge of its card
+      [0.06, 'rgba(255,255,255,.62)'],
+      [0.14, 'rgba(255,255,255,.30)'],
+      [0.26, 'rgba(255,255,255,.12)'],
+      [0.42, 'rgba(255,255,255,.045)'],
+      [0.66, 'rgba(255,255,255,.012)'],
       [1, 'rgba(255,255,255,0)'],
     ]),
     glow = (B, z, j = 0, re = 0, x = 0) => {
@@ -962,9 +973,16 @@ export function createMachine({ scene: r, renderer: e }, state) {
     let j = (((z % trackLength) + trackLength) % trackLength) / trackLength;
     return (B.position.copy(track.getPointAt(j)).add(railLift), j);
   }
+  const pokes = [0, 0, 0, 0, 0]; // a station somebody touched goes through its motion once
+  const leans = [0, 0, 0, 0, 0]; // and one somebody points at gets ready to
+  let pointed = -1;
   function update(B) {
     let z = clampM(B - lastTime, 0, 0.05) || 0.016;
     lastTime = B;
+    for (let i = 0; i < 5; i++) {
+      pokes[i] *= Math.exp(-3.2 * z);
+      leans[i] += ((pointed === i ? 0.3 : 0) - leans[i]) * (1 - Math.exp(-10 * z));
+    }
     layoutPieces();
     let j = !still && !state.paused;
     j && (clock += z);
@@ -1016,11 +1034,11 @@ export function createMachine({ scene: r, renderer: e }, state) {
             clampM(1 - Math.abs(et.position.x - STATIONS[pe][0]) / 0.55, 0, 1) *
               (Math.abs(et.position.y - railLift.y - STATIONS[pe][1]) < 0.3 && Math.abs(et.position.z) < 0.3 ? 1 : 0),
           ));
-      return ge;
+      return Math.max(ge, leans[pe], pokes[pe]);
     };
     stations[0].userData.blade.rotation.y = 0.5 - U(0) * 0.9;
     let oe = U(1),
-      de = run.mode === 'stopped' && run.k === 1 ? 0.34 : 0.62 - Math.pow(oe, 3) * 0.36;
+      de = run.mode === 'stopped' && run.k === 1 ? 0.34 + 0.12 * Math.max(pokes[1], leans[1]) : 0.62 - Math.pow(oe, 3) * 0.36;
     ((stations[1].userData.head.position.y = dampM(stations[1].userData.head.position.y, de, 22, z)),
       (stations[1].userData.spring.scale.y = clampM(
         (1.12 - stations[1].userData.head.position.y - 0.28) / 0.22,
@@ -1032,7 +1050,7 @@ export function createMachine({ scene: r, renderer: e }, state) {
       ze = run.mode === 'stopped' && run.k === 2;
     ((stations[2].userData.needle.rotation.z = dampM(
       stations[2].userData.needle.rotation.z,
-      ze ? -1.75 : mix(1.3, 0.15, _e) + Math.sin(clock * 2) * 0.04,
+      ze ? -1.75 + Math.sin(B * 23) * 0.5 * pokes[2] : mix(1.3, 0.15, _e) + Math.sin(clock * 2) * 0.04,
       10,
       z,
     )),
@@ -1041,7 +1059,7 @@ export function createMachine({ scene: r, renderer: e }, state) {
       Ue = run.mode === 'stopped' && run.k === 3;
     ((stations[3].userData.lid.rotation.x = dampM(
       stations[3].userData.lid.rotation.x,
-      Ue ? -1.1 : -1 * (1 - Math.min(1, Ge * 1.6)),
+      Ue ? -1.1 + 0.8 * pokes[3] * Math.abs(Math.sin(B * 9)) : -1 * (1 - Math.min(1, Ge * 1.6)),
       12,
       z,
     )),
@@ -1049,7 +1067,7 @@ export function createMachine({ scene: r, renderer: e }, state) {
     let Qe = U(4);
     ((stations[4].userData.bell.rotation.z = dampM(
       stations[4].userData.bell.rotation.z,
-      run.mode === 'run' ? Math.sin(clock * 17) * Qe * 0.45 : 0,
+      Math.sin(B * 17) * (run.mode === 'run' ? Qe : Math.max(pokes[4], leans[4] * 0.3)) * 0.45,
       14,
       z,
     )),
@@ -1165,6 +1183,27 @@ export function createMachine({ scene: r, renderer: e }, state) {
       pull: pull,
       release: release,
       reread: reread,
+      /** Touch a station: 0 switch, 1 press, 2 gauge, 3 crate, 4 bell. */
+      poke(i) {
+        pokes[i] = 1;
+        const [x, y] = STATIONS[i];
+        burst(sparks, v3(x, y + 0.5, 0.2).add(railLift), 14, [16765562, 16773320], 1, 1.6);
+        audio.play(['tap', 'clunk', 'spring', 'squeak', 'ping'][i]);
+      },
+      point(i) {
+        pointed = i;
+      },
+      /** Flick the marble. If the gate has it, it can only knock against the gate. */
+      flick() {
+        if (run.mode === 'run') run.v = Math.min(7, run.v + 4);
+        else if (run.mode === 'stopped') {
+          run.bounce = 1;
+          burst(sparks, marble.position, 26, [16765562, 16738858], 1.4, 1.6);
+        }
+        audio.play(run.mode === 'stopped' ? 'clunk' : 'tap');
+      },
+      /** Where something is, in room units. */
+      marbleAt: (out) => root.localToWorld(out.copy(marble.position)),
       layer: setLayer,
       show: show,
       info: () => ({

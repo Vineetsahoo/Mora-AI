@@ -294,6 +294,7 @@ function onFrame() {
   // Hero type: the lines are squeezed narrow and pulled apart as the camera leans in.
   const lean = clamp(progress.top / 0.42, 0, 1);
   document.documentElement.style.setProperty('--lean', still ? 0 : lean.toFixed(4));
+  document.body.dataset.lean = !still && lean > 0.5 ? 'on' : 'off'; // the hero's buttons have faded out
 
   for (const cue of cues) {
     const p = progress[cue.id];
@@ -346,24 +347,88 @@ function paintRide() {
   });
 }
 
-// ---------- pointer: look around, and poke things in the room ----------
+// ---------- pointer: look around, touch things, drag them ----------
+// The rule everywhere: a thing shows it can be touched before you touch it (cursor, label, a small movement),
+// answers at once when you do, and lets go gently.
+const tip = $('tip');
+const hinted = new Set();
+let tipUntil = 0;
+let gripped = null; // { id, x, y, moved }
+let pickAt = null; // the last pointer position not looked up yet
+const onScene = (target) => target.matches?.('section, .pin, main');
+function say(text, x, y, ms = 0) {
+  tip.classList.toggle('on', !!text);
+  tipUntil = ms ? performance.now() + ms : 0;
+  if (!text) return;
+  if (tip.textContent !== text) tip.textContent = text;
+  const flip = x > innerWidth - 240;
+  tip.style.transform = `translate(${x + (flip ? -14 : 18)}px, ${Math.min(y + 18, innerHeight - 48)}px) translateX(${flip ? '-100%' : '0'})`;
+}
+/** Look up what is under the pointer once a frame at most, however fast the mouse reports. */
+function lookUnder() {
+  if (!pickAt || !world || gripped) return;
+  const { x, y, free } = pickAt;
+  pickAt = null;
+  const thing = free ? world.pick(x, y) : null;
+  world.hover(thing);
+  document.body.style.cursor = !thing?.label ? '' : thing.drag ? 'grab' : 'pointer';
+  const scene = world.where();
+  const hint = free && !hinted.has(scene) && world.hint();
+  if (hint) {
+    hinted.add(scene);
+    say(hint, x, y, 3600);
+  } else if (thing?.label) say(thing.label, x, y);
+  else if (!tipUntil || performance.now() > tipUntil) say('');
+  else say(tip.textContent, x, y, tipUntil - performance.now());
+}
 addEventListener(
   'pointermove',
   (e) => {
     if (e.pointerType !== 'mouse') return;
     state.hasPointer = true;
-    state.px = (e.clientX / innerWidth) * 2 - 1;
-    state.py = (e.clientY / innerHeight) * 2 - 1;
-    const free = world && !state.inLog && e.target.matches?.('section, .pin, main');
-    document.body.style.cursor = free && world.pick(e.clientX, e.clientY) ? 'pointer' : '';
+    state.tx = (e.clientX / innerWidth) * 2 - 1;
+    state.ty = (e.clientY / innerHeight) * 2 - 1;
+    if (gripped) {
+      const [dx, dy] = [e.clientX - gripped.x, e.clientY - gripped.y];
+      [gripped.x, gripped.y] = [e.clientX, e.clientY];
+      gripped.moved += Math.abs(dx) + Math.abs(dy);
+      if (gripped.drag) world.drag(gripped.id, dx / innerHeight, dy / innerHeight);
+      return;
+    }
+    pickAt = { x: e.clientX, y: e.clientY, free: onScene(e.target) };
   },
   { passive: true },
 );
-addEventListener('click', (e) => {
-  if (!world || state.inLog || !e.target.matches?.('section, .pin, main')) return;
+addEventListener('pointerdown', (e) => {
+  if (e.button || !world || !onScene(e.target)) return;
   const thing = world.pick(e.clientX, e.clientY);
-  if (thing) world.act(thing);
+  if (!thing) return;
+  // On a touch screen a drag is a scroll, so only the levers, which are held, take the finger.
+  if (e.pointerType !== 'mouse' && !thing.hold) return;
+  if (thing.drag || thing.hold) e.preventDefault();
+  gripped = { ...thing, x: e.clientX, y: e.clientY, moved: 0 };
+  if (thing.drag) document.body.style.cursor = 'grabbing';
+  if (thing.hold) startPull();
 });
+const drop = () => {
+  if (gripped?.hold) letGo();
+  if (gripped?.moved > 6) justDragged = performance.now();
+  gripped = null;
+};
+let justDragged = 0;
+['pointerup', 'pointercancel', 'blur'].forEach((type) => addEventListener(type, drop));
+document.documentElement.addEventListener('pointerleave', () => {
+  state.tx = state.ty = 0;
+  world?.hover(null);
+  say('');
+});
+addEventListener('click', (e) => {
+  if (!world || !onScene(e.target) || performance.now() - justDragged < 80) return;
+  const thing = world.pick(e.clientX, e.clientY);
+  if (thing && !thing.hold) world.act(thing.id);
+});
+// A reader clicked in the scene is the same as its button.
+state.onCore = (i) => document.querySelector(`[data-core="${i}"]:not(:disabled)`)?.click();
 
 // ---------- start ----------
 const [bootClock, hud] = all('[data-clock]').map(createClock);
@@ -416,6 +481,7 @@ async function start() {
     requestAnimationFrame(tick);
     lenis?.raf(ms);
     onFrame();
+    lookUnder();
     // The table is opaque; do not draw a room nobody can see.
     const cover = $('under').getBoundingClientRect();
     if (world && !document.hidden && !(cover.top <= 0 && cover.bottom >= innerHeight)) world.render(ms / 1000);
@@ -428,6 +494,8 @@ async function start() {
       const y = id === 'top' ? boxes.top.size * part : boxes[id].start + boxes[id].size * part;
       lenis ? lenis.scrollTo(y, { immediate: true, force: true }) : scrollTo(0, y);
       gsap.ticker.lagSmoothing(0);
+      gsap.killTweensOf(state, 'intro');
+      state.intro = 0;
       for (let i = 0; i < frames; i++) onFrame(), world.render((t += 0.045));
       return JSON.stringify(world.info());
     };
@@ -438,6 +506,7 @@ async function start() {
   const reveal = () => {
     document.body.classList.add('ready');
     lenis?.start();
+    world?.open();
     const id = location.hash.slice(1);
     if (boxes[id]) goTo(id, LANDINGS[id] ?? 0.5, 0.01);
   };

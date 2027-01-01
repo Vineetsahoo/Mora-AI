@@ -81,6 +81,17 @@ nav .clock { font-size: 1.6rem; opacity: 0; filter: drop-shadow(0 0 10px #0b0705
 .tools button, .jump { padding: .4rem .9rem; }
 .jump { color: #fff; }
 
+/* ---------- what the pointer is over ---------- */
+#tip { position: fixed; left: 0; top: 0; z-index: 6; pointer-events: none; max-width: 15rem; padding: .3rem .75rem; border-radius: 999px; background: #17100ce6; color: #fff; font-size: .9rem; line-height: 1.35; opacity: 0; transition: opacity .16s; will-change: transform; }
+#tip.on { opacity: 1; }
+.film .pin { user-select: none; -webkit-user-select: none; }
+.film .pin :is(p, h1, h2, dl, ol, li, footer, textarea, .log) { user-select: text; -webkit-user-select: text; }
+
+/* Display type is wider than its words. The scene behind it can be touched, so only real controls stop the pointer. */
+#top h1, .dock, .try, .film h2.huge, .mind, .ridden, .sunrise, #labels, #end footer { pointer-events: none; }
+:is(.dock, .sunrise, #end footer) :is(a, button) { pointer-events: auto; }
+body[data-lean=on] .dock :is(a, button) { pointer-events: none; }
+
 /* ---------- scenes ----------
    Backing gradients run past their scene (svh tails) so no hard edge scrolls through between two scenes. */
 .film { height: calc(var(--len) * 1svh); position: relative; }
